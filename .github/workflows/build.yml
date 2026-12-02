@@ -6,10 +6,6 @@ on:
     branches: [main]
   workflow_dispatch:
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
 
@@ -44,9 +40,6 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
-      VCPKG_CACHE: ${{ github.workspace }}/vcpkg-cache
     steps:
       - uses: actions/checkout@v4
 
@@ -78,12 +71,16 @@ jobs:
       # vcpkg at the manifest's baseline, so the versions it picks match a local checkout's.
       - name: vcpkg
         shell: bash
+        # VCPKG_ROOT is set here, after the MSVC step, which points it at Visual Studio's own vcpkg.
         run: |
+          VCPKG_ROOT="$GITHUB_WORKSPACE/vcpkg"
+          VCPKG_CACHE="$GITHUB_WORKSPACE/vcpkg-cache"
           baseline=$(python -c "import json; print(json.load(open('frontend-qt/vcpkg.json'))['builtin-baseline'])")
           git clone --filter=tree:0 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
           git -C "$VCPKG_ROOT" checkout "$baseline"
           if [ "$RUNNER_OS" = Windows ]; then "$VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics; else "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics; fi
           mkdir -p "$VCPKG_CACHE"
+          echo "VCPKG_ROOT=$VCPKG_ROOT" >> "$GITHUB_ENV"
           echo "VCPKG_BINARY_SOURCES=clear;files,$VCPKG_CACHE,readwrite" >> "$GITHUB_ENV"
       # Built packages are saved even when the app fails to build: Qt takes most of an hour.
       - name: Restore vcpkg packages
@@ -92,7 +89,9 @@ jobs:
         with:
           path: vcpkg-cache
           key: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
-          restore-keys: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-
+            vcpkg-${{ runner.os }}-
 
       - name: Configure
         run: cmake --preset release -S frontend-qt -DPython3_EXECUTABLE="${{ env.pythonLocation }}/${{ runner.os == 'Windows' && 'python.exe' || 'bin/python3' }}"
