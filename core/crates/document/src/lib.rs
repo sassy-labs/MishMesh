@@ -65,6 +65,8 @@ pub struct Asset {
     pub default_scene: Option<Handle<Scene>>,
     pub extensions_used: Vec<String>,
     pub extensions_required: Vec<String>,
+    /// Where a saved `.gltf` keeps its binary buffer.
+    pub buffer_storage: BufferStorage,
     pub extras: Extras,
     pub extensions: Extensions,
     /// `extras` and `extensions` of the glTF root object.
@@ -84,6 +86,7 @@ impl Default for Asset {
             default_scene: None,
             extensions_used: Vec::new(),
             extensions_required: Vec::new(),
+            buffer_storage: BufferStorage::File,
             extras: None,
             extensions: None,
             root_extras: None,
@@ -301,13 +304,38 @@ impl Default for Sampler {
     }
 }
 
-/// An image file (PNG or JPEG in core glTF). `data` holds its bytes; `uri` remembers where an
-/// external image came from.
+/// Where a saved `.gltf` keeps an image (ADR-0036). A `.glb` keeps every image inside it: `File`
+/// ones in its binary chunk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ImageStorage {
+    /// In the binary buffer, through a buffer view.
+    #[default]
+    Buffer,
+    /// A file of its own next to the `.gltf`, named by `uri`.
+    File,
+    /// Inline in the JSON, as a base64 `data:` URI.
+    DataUri,
+}
+
+/// Where a saved `.gltf` keeps its binary buffer (ADR-0036). A `.glb` keeps it inside.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BufferStorage {
+    /// A `.bin` file next to the `.gltf`.
+    #[default]
+    File,
+    /// Inline in the JSON, as a base64 `data:` URI: one self-contained `.gltf`.
+    DataUri,
+}
+
+/// An image file (PNG or JPEG in core glTF). `data` holds its bytes; `storage` says where a
+/// `.gltf` keeps them, and `uri` names the file when that's a file of its own (where it came
+/// from, as glTF writes URIs: percent-encoded, relative to the `.gltf`).
 #[derive(Table, Clone, Debug, Default, PartialEq)]
 #[table(class = Authored)]
 pub struct Image {
     pub name: Option<String>,
     pub mime_type: Option<String>,
+    pub storage: ImageStorage,
     pub uri: Option<String>,
     pub data: Arc<Vec<u8>>,
     pub extras: Extras,
@@ -539,6 +567,12 @@ reflect_unit_enum!(AlphaMode {
     Mask,
     Blend
 });
+reflect_unit_enum!(ImageStorage {
+    Buffer,
+    File,
+    DataUri
+});
+reflect_unit_enum!(BufferStorage { File, DataUri });
 reflect_unit_enum!(Interpolation {
     Linear,
     Step,

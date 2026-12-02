@@ -103,6 +103,7 @@ fn png_texture(
     let image = tx.insert_row(Image {
         name: Some(name.clone()),
         mime_type: Some("image/png".into()),
+        storage: Default::default(),
         uri: None,
         data: Arc::new(png),
         extras: None,

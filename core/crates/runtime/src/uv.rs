@@ -497,6 +497,7 @@ pub(crate) fn insert_texture(
     let image = tx.insert_row(Image {
         name: Some(name.clone()),
         mime_type: Some("image/png".to_owned()),
+        storage: Default::default(),
         uri: None,
         data: std::sync::Arc::new(png),
         extras: None,

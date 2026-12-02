@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use mishmesh_document::{
-    AlphaMode, Animation, AnimationChannel, AnimationSampler, Asset, Camera, EditableMesh,
-    Extensions, Extras, Image, Interpolation, Light, Material, MaterialEmissiveStrength,
-    MaterialUnlit, MaterialVariant, Mesh, MeshInstances, Node, NodeLight, Polygons, Primitive,
-    Projection, Sampler, Scene, SceneRoot, Skin, SkinJoint, Slot, TargetPath, Texture, TextureRef,
-    VariantMapping,
+    AlphaMode, Animation, AnimationChannel, AnimationSampler, Asset, BufferStorage, Camera,
+    EditableMesh, Extensions, Extras, Image, ImageStorage, Interpolation, Light, Material,
+    MaterialEmissiveStrength, MaterialUnlit, MaterialVariant, Mesh, MeshInstances, Node, NodeLight,
+    Polygons, Primitive, Projection, Sampler, Scene, SceneRoot, Skin, SkinJoint, Slot, TargetPath,
+    Texture, TextureRef, VariantMapping,
 };
 use mishmesh_mesh::polygon::{self, Domain, FlatAttribute, FlatMesh, PolygonMesh};
 use mishmesh_mesh::primitive::{
@@ -159,6 +159,11 @@ fn load_images(
         .iter()
         .enumerate()
         .map(|(index, image)| {
+            let storage = match (&image.buffer_view, &image.uri) {
+                (None, Some(uri)) if uri.starts_with("data:") => ImageStorage::DataUri,
+                (None, Some(_)) => ImageStorage::File,
+                _ => ImageStorage::Buffer,
+            };
             let (mime, uri, data) = match (&image.buffer_view, &image.uri) {
                 (Some(view), _) => {
                     let view = root.buffer_views.get(*view as usize).ok_or_else(|| {
@@ -199,6 +204,7 @@ fn load_images(
             Ok(Image {
                 name: image.name.clone(),
                 mime_type: mime,
+                storage,
                 uri,
                 data: Arc::new(data),
                 extras: extras(&image.extras),
@@ -235,6 +241,11 @@ impl Importer<'_> {
             // Supported extensions become typed data; export lists them again where used.
             extensions_used: unmanaged(&root.extensions_used),
             extensions_required: unmanaged(&root.extensions_required),
+            // A self-contained `.gltf` stays one when saved.
+            buffer_storage: match root.buffers.first().and_then(|b| b.uri.as_deref()) {
+                Some(uri) if uri.starts_with("data:") => BufferStorage::DataUri,
+                _ => BufferStorage::File,
+            },
             extras: extras(&root.asset.extras),
             extensions: extensions(&root.asset.extensions),
             root_extras: extras(&root.extras),

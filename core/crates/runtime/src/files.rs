@@ -12,7 +12,7 @@ pub fn open(path: &Path) -> Result<Document, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let directory = path.parent().unwrap_or(Path::new(".")).to_owned();
     let mut resolve = |uri: &str| {
-        let file = directory.join(percent_decode(uri));
+        let file = directory.join(mishmesh_gltf::percent_decode(uri));
         std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))
     };
     Document::open(&bytes, &mut resolve).map_err(|e| e.to_string())
@@ -49,33 +49,14 @@ fn write(document: &Document, path: &Path, options: &ExportOptions) -> Result<()
         let directory = path.parent().unwrap_or(Path::new("."));
         write(path, files.json.as_bytes())?;
         for (uri, bytes) in &files.files {
-            write(&directory.join(percent_decode(uri)), bytes)?;
+            // Export names only files inside the folder (ADR-0036); never write outside it.
+            if !mishmesh_gltf::safe_relative_uri(uri) {
+                return Err(format!("{uri}: not a file next to the .gltf"));
+            }
+            write(&directory.join(mishmesh_gltf::percent_decode(uri)), bytes)?;
         }
     } else {
         write(path, &document.export_glb_with(options))?;
     }
     Ok(())
-}
-
-/// glTF URIs are percent-encoded (RFC 3986); file names aren't.
-fn percent_decode(uri: &str) -> String {
-    let bytes = uri.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = bytes
-            .get(i + 1..i + 3)
-            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
-        match (bytes[i], hex) {
-            (b'%', Some(byte)) => {
-                out.push(byte);
-                i += 3;
-            }
-            (byte, _) => {
-                out.push(byte);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }

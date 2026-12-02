@@ -915,3 +915,38 @@ fn root_nodes_dropped_on_a_scene_become_its_roots() {
             .is_err()
     );
 }
+
+#[test]
+fn images_and_the_asset_choose_where_a_gltf_keeps_them() {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let json = json!({
+        "asset": { "version": "2.0" },
+        "images": [{ "uri": format!("data:image/png;base64,{}", mishmesh_gltf::base64_encode(&png)) }]
+    });
+    let document =
+        Document::open(json.to_string().as_bytes(), &mut |_| Err(String::new())).unwrap();
+    let store = document.store();
+    let options = |table: &str, row: u64, column: &str| {
+        let sections = inspect(store, table, row);
+        section(&sections, table)["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["column"] == column)
+            .map(|f| (f["value"].clone(), f["options"].clone()))
+            .unwrap_or_else(|| panic!("no {column}"))
+    };
+    let image = store.rows::<doc::Image>().next().unwrap();
+    assert_eq!(
+        options("Image", pack(image), "storage"),
+        (json!("DataUri"), json!(["Buffer", "File", "DataUri"]))
+    );
+    let asset = store.rows::<doc::Asset>().next().unwrap();
+    assert_eq!(
+        options("Asset", pack(asset), "buffer_storage"),
+        (json!("File"), json!(["File", "DataUri"]))
+    );
+}

@@ -48,10 +48,10 @@ use std::fmt;
 
 pub use compress::{Compression, Quantization};
 /// Base64 as `data:` URIs use it, for bindings that pass bytes as text.
-pub use container::{base64_decode, base64_encode};
+pub use container::{base64_decode, base64_encode, percent_decode};
 pub use export::{
     ExportOptions, GENERATOR, GltfFiles, export_glb, export_glb_with, export_gltf,
-    export_gltf_embedded, export_gltf_with,
+    export_gltf_embedded, export_gltf_with, safe_relative_uri,
 };
 pub use extension_use::{ExtensionUse, extensions_in_use, is_own_extension, remove_extension};
 pub use ktx2::{Ktx2Mode, TextureCompression};

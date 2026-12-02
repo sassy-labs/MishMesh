@@ -3,10 +3,10 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use mishmesh_document::{
-    AlphaMode, Animation, AnimationChannel, AnimationSampler, Asset, Camera, EditableMesh,
-    Extensions, Extras, Image, Interpolation, Light, Material, MaterialVariant, Mesh, Node,
-    Primitive, Projection, Sampler, Scene, SceneRoot, Skin, SkinJoint, TargetPath, Texture,
-    TextureRef, VariantMapping,
+    AlphaMode, Animation, AnimationChannel, AnimationSampler, Asset, BufferStorage, Camera,
+    EditableMesh, Extensions, Extras, Image, ImageStorage, Interpolation, Light, Material,
+    MaterialVariant, Mesh, Node, Primitive, Projection, Sampler, Scene, SceneRoot, Skin, SkinJoint,
+    TargetPath, Texture, TextureRef, VariantMapping,
 };
 use mishmesh_mesh::polygon::{Domain, INDEX_ENCODING};
 use mishmesh_mesh::primitive::{
@@ -39,7 +39,8 @@ pub struct ExportOptions {
     pub tangents: bool,
 }
 
-/// Writes the document as a self-contained `.glb`; external images are embedded.
+/// Writes the document as a self-contained `.glb`: every image goes in its binary chunk, whatever
+/// its storage (a `.glb` with data URIs works, but the validator warns against it).
 pub fn export_glb(read: &impl Read) -> Vec<u8> {
     export_glb_with(read, &ExportOptions::default())
 }
@@ -51,16 +52,28 @@ pub fn export_glb_with(read: &impl Read, options: &ExportOptions) -> Vec<u8> {
     container::write_glb(&json, &bin)
 }
 
-/// Writes the document as `.gltf` JSON plus one binary buffer named `bin_uri`. Images that came
-/// from external files stay external.
+/// Writes the document as `.gltf` JSON plus one binary buffer named `bin_uri`, or inline when
+/// the document keeps it that way. Images go where their `storage` says (ADR-0036).
 pub fn export_gltf(read: &impl Read, bin_uri: &str) -> GltfFiles {
     export_gltf_with(read, bin_uri, &ExportOptions::default())
 }
 
 /// [`export_gltf`] with options.
 pub fn export_gltf_with(read: &impl Read, bin_uri: &str, options: &ExportOptions) -> GltfFiles {
-    let (root, bin, mut files) = Exporter::new(read, true, options).run(Some(bin_uri));
-    if !bin.is_empty() {
+    let (mut root, bin, mut files) = Exporter::new(read, true, options).run(Some(bin_uri));
+    let inline = read
+        .rows::<Asset>()
+        .next()
+        .and_then(|asset| read.get(Asset::BUFFER_STORAGE, asset).ok().copied())
+        == Some(BufferStorage::DataUri);
+    if inline {
+        if let Some(buffer) = root.buffers.first_mut() {
+            buffer.uri = Some(format!(
+                "data:application/octet-stream;base64,{}",
+                container::base64_encode(&bin)
+            ));
+        }
+    } else if !bin.is_empty() {
         files.insert(0, (bin_uri.to_owned(), bin));
     }
     GltfFiles {
@@ -262,6 +275,9 @@ impl<'r, R: Read> Exporter<'r, R> {
         };
         // The written image of each encoding.
         let mut ktx2_index: HashMap<(Handle<Image>, bool), u32> = HashMap::new();
+        // File names already used: the buffer's, then each image file's.
+        let mut taken: std::collections::HashSet<String> =
+            bin_uri.map(str::to_lowercase).into_iter().collect();
         for &handle in &images {
             let image = self.row(handle);
             if let Some(&srgb) = plan.in_place.get(&handle) {
@@ -272,19 +288,39 @@ impl<'r, R: Read> Exporter<'r, R> {
                 ktx2_index.insert((handle, srgb), index);
                 continue;
             }
-            let external = self.external_images && image.uri.is_some();
-            if external && !image.data.is_empty() {
-                let uri = image.uri.clone().expect("checked");
-                self.files.push((uri, image.data.to_vec()));
-            }
-            let embedded = !external && !image.data.is_empty();
-            let buffer_view = embedded.then(|| self.view(&image.data, None, None));
-            self.root.images.push(json::Image {
-                uri: if embedded { None } else { image.uri.clone() },
-                mime_type: image
+            // Where the image goes (ADR-0036): a `.glb` keeps every image in its binary chunk.
+            let mime = || {
+                image
                     .mime_type
                     .clone()
-                    .or_else(|| embedded.then(|| sniff_mime(&image.data).to_owned())),
+                    .unwrap_or_else(|| sniff_mime(&image.data).to_owned())
+            };
+            let (uri, buffer_view, mime_type) = if image.data.is_empty() {
+                (image.uri.clone(), None, image.mime_type.clone())
+            } else {
+                match image.storage {
+                    ImageStorage::DataUri if self.external_images => (
+                        Some(format!(
+                            "data:{};base64,{}",
+                            mime(),
+                            container::base64_encode(&image.data)
+                        )),
+                        None,
+                        image.mime_type.clone(),
+                    ),
+                    ImageStorage::File if self.external_images => {
+                        let uri = file_uri(&image, &mime(), &mut taken);
+                        self.files.push((uri.clone(), image.data.to_vec()));
+                        (Some(uri), None, image.mime_type.clone())
+                    }
+                    ImageStorage::File | ImageStorage::DataUri | ImageStorage::Buffer => {
+                        (None, Some(self.view(&image.data, None, None)), Some(mime()))
+                    }
+                }
+            };
+            self.root.images.push(json::Image {
+                uri,
+                mime_type,
                 buffer_view,
                 name: image.name,
                 extensions: json_extensions(&image.extensions),
@@ -1345,12 +1381,70 @@ fn material(
     }
 }
 
+/// The file an image stored as a file is written to, relative to the `.gltf`: its own `uri` when
+/// that's a plain relative path, else one made from its name (or `image`) and its type. Never
+/// one already `taken` (compared ignoring case, for case-insensitive file systems), and never a
+/// path that leaves the `.gltf`'s folder.
+fn file_uri(image: &Image, mime: &str, taken: &mut std::collections::HashSet<String>) -> String {
+    let extension = match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/ktx2" => "ktx2",
+        _ => "png",
+    };
+    let (stem, extension) = match image.uri.as_deref().filter(|uri| safe_relative_uri(uri)) {
+        Some(uri) => match uri.rsplit_once('.') {
+            Some((stem, ext)) if !ext.contains('/') => (stem.to_owned(), ext.to_owned()),
+            _ => (uri.to_owned(), extension.to_owned()),
+        },
+        None => {
+            let name: String = image
+                .name
+                .as_deref()
+                .unwrap_or("")
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let name = name.trim_matches('_');
+            let stem = if name.is_empty() { "image" } else { name };
+            (stem.to_owned(), extension.to_owned())
+        }
+    };
+    let mut uri = format!("{stem}.{extension}");
+    let mut number = 2;
+    while !taken.insert(uri.to_lowercase()) {
+        uri = format!("{stem}-{number}.{extension}");
+        number += 1;
+    }
+    uri
+}
+
+/// Whether `uri` names a file inside the `.gltf`'s folder: relative, no scheme, no `..`
+/// (percent-encoded ones included), no empty or absolute parts.
+pub fn safe_relative_uri(uri: &str) -> bool {
+    let decoded = container::percent_decode(uri);
+    !decoded.is_empty()
+        && !decoded.contains(':')
+        && !decoded.starts_with(['/', '\\'])
+        && decoded
+            .split(['/', '\\'])
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
 /// The MIME type of embedded image bytes without one, from their signature.
 fn sniff_mime(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(b"\x89PNG") {
         "image/png"
     } else if bytes.starts_with(&[0xFF, 0xD8]) {
         "image/jpeg"
+    } else if bytes.get(8..12) == Some(b"WEBP".as_slice()) {
+        "image/webp"
     } else {
         "application/octet-stream"
     }

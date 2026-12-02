@@ -181,6 +181,22 @@ QString words(const QString& name)
     return text;
 }
 
+// An enum option's name as words: `CubicSpline` as "Cubic Spline", `DataUri` as "Data URI".
+// Choices a table defines as text (ADR-0015) show as they are.
+QString optionText(const QString& name)
+{
+    if (name.isEmpty() || !name[0].isUpper() || name.contains(QLatin1Char(' ')))
+        return name;
+    QString text;
+    for (int i = 0; i < name.size(); ++i) {
+        if (i > 0 && name[i].isUpper() && name[i - 1].isLower())
+            text += QLatin1Char(' ');
+        text += name[i];
+    }
+    text.replace(QStringLiteral("Uri"), QStringLiteral("URI"));
+    return text;
+}
+
 QDoubleSpinBox* spinBox(QWidget* parent, bool angle)
 {
     auto* box = new QDoubleSpinBox(parent);
@@ -842,16 +858,17 @@ QWidget* InspectorView::editor(const QJsonObject& section, const QJsonObject& fi
     }
     if (value.isString() && field.contains(QStringLiteral("options")) && path.isEmpty()) {
         auto* box = new QComboBox(parent);
+        // Shown as words (`DataUri` as "Data URI"), set by the option's own name.
         for (const QJsonValue& option : field[QStringLiteral("options")].toArray())
-            box->addItem(option.toString());
-        box->setCurrentText(value.toString());
+            box->addItem(optionText(option.toString()), option.toString());
+        box->setCurrentIndex(box->findData(value.toString()));
         box->setEnabled(editable);
         connect(box, &QComboBox::activated, this, [this, box, table, row, column, path] {
-            setValue(table, row, column, path, box->currentText(), false);
+            setValue(table, row, column, path, box->currentData().toString(), false);
         });
         update([box](const QJsonValue& v) {
             const QSignalBlocker blocker(box);
-            box->setCurrentText(v.toString());
+            box->setCurrentIndex(box->findData(v.toString()));
         });
         return box;
     }
