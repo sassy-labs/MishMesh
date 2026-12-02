@@ -88,6 +88,8 @@ struct Vertex {
     /// Skinning: `JOINTS_0` and `WEIGHTS_0` (zero weights for unskinned meshes).
     joints: [u32; 4],
     weights: [f32; 4],
+    /// `TANGENT`, or MikkTSpace's when the primitive has none (ADR-0034).
+    tangent: [f32; 4],
 }
 
 #[repr(C)]
@@ -167,6 +169,8 @@ struct GpuMesh {
     vertex_count: u32,
     topology: Topology,
     has_normals: bool,
+    /// Whether `tangent` holds tangents: the primitive's, or generated (ADR-0034).
+    has_tangents: bool,
     /// Morph target deltas (position and normal per target and vertex), for the vertex shader.
     morph: wgpu::BindGroup,
     targets: u32,
@@ -176,7 +180,9 @@ struct GpuMesh {
     _keep: (Arc<Attributes>, Option<SharedData>, Arc<Vec<Attributes>>),
 }
 
-type MeshKey = (usize, usize, usize, PrimitiveMode);
+/// Attributes, indices, morph targets, mode, and the UV set tangents are generated from
+/// (`u32::MAX`: none).
+type MeshKey = (usize, usize, usize, PrimitiveMode, u32);
 
 struct GpuTexture {
     view: wgpu::TextureView,
@@ -652,7 +658,7 @@ impl Resources {
         }
         self.variant(shape);
         let variant = &self.variants[&shape];
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x4, 5 => Uint32x4, 6 => Float32x4];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x4, 5 => Uint32x4, 6 => Float32x4, 7 => Float32x4];
         let pipeline = self
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -719,7 +725,7 @@ impl Resources {
         }
         self.variant(shape);
         let variant = &self.variants[&shape];
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x4, 5 => Uint32x4, 6 => Float32x4];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x4, 5 => Uint32x4, 6 => Float32x4, 7 => Float32x4];
         let pipeline = self
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -808,7 +814,9 @@ impl Resources {
     }
 
     /// The cached GPU mesh for a primitive, uploading it if needed. `None` without positions.
-    fn mesh(&mut self, primitive: &Primitive) -> Option<MeshKey> {
+    /// `tangent_set` is the UV set to generate MikkTSpace tangents from when the primitive has
+    /// none and its material needs a tangent frame.
+    fn mesh(&mut self, primitive: &Primitive, tangent_set: Option<u32>) -> Option<MeshKey> {
         let key = (
             Arc::as_ptr(&primitive.attributes) as usize,
             primitive
@@ -817,6 +825,7 @@ impl Resources {
                 .map_or(0, |i| Arc::as_ptr(i) as usize),
             Arc::as_ptr(&primitive.targets) as usize,
             primitive.mode,
+            tangent_set.unwrap_or(u32::MAX),
         );
         if let Some(mesh) = self.meshes.get_mut(&key) {
             mesh.used = true;
@@ -847,6 +856,21 @@ impl Resources {
             attribute("JOINTS_0"),
             attribute("WEIGHTS_0"),
         );
+        let source: Vec<u32> = match &primitive.indices {
+            Some(indices) => (0..indices.values.len())
+                .map(|i| indices.values.get(i) as u32)
+                .collect(),
+            None => (0..count as u32).collect(),
+        };
+        let (topology, indices) = expand(primitive.mode, &source);
+        let tangents = tangents(
+            attribute("TANGENT"),
+            positions,
+            normals,
+            tangent_set.and_then(|set| attribute(&format!("TEXCOORD_{set}"))),
+            (topology == Topology::Triangles).then_some(&indices[..]),
+            count,
+        );
         let vertices: Vec<Vertex> = (0..count)
             .map(|e| Vertex {
                 position: [0, 1, 2].map(|i| component(Some(positions), e, i, 0.0)),
@@ -856,6 +880,9 @@ impl Resources {
                 color: [0, 1, 2, 3].map(|i| component(colors, e, i, 1.0)),
                 joints: [0, 1, 2, 3].map(|i| component(joints, e, i, 0.0) as u32),
                 weights: [0, 1, 2, 3].map(|i| component(weights, e, i, 0.0)),
+                tangent: tangents
+                    .as_ref()
+                    .map_or(mishmesh_mesh::tangents::DEFAULT_TANGENT, |t| t[e]),
             })
             .collect();
         // Morph deltas: per target and vertex, the position's then the normal's, as vec4s.
@@ -874,13 +901,6 @@ impl Resources {
             // Storage buffers can't be empty.
             morph.push([0.0; 4]);
         }
-        let source: Vec<u32> = match &primitive.indices {
-            Some(indices) => (0..indices.values.len())
-                .map(|i| indices.values.get(i) as u32)
-                .collect(),
-            None => (0..count as u32).collect(),
-        };
-        let (topology, indices) = expand(primitive.mode, &source);
         if indices.is_empty() || vertices.is_empty() {
             return None;
         }
@@ -920,6 +940,7 @@ impl Resources {
             vertex_count: count as u32,
             topology,
             has_normals: normals.is_some(),
+            has_tangents: tangents.is_some(),
             morph,
             targets: primitive.targets.len() as u32,
             used: true,
@@ -1632,7 +1653,11 @@ impl Renderer {
                 });
                 continue;
             }
-            let Some(mesh) = res.mesh(&item.primitive) else {
+            let tangent_set = item
+                .primitive
+                .material
+                .and_then(|m| mishmesh_document::tangent_set(read, m));
+            let Some(mesh) = res.mesh(&item.primitive, tangent_set) else {
                 continue;
             };
             let material = item.primitive.material;
@@ -1823,7 +1848,8 @@ impl Renderer {
                     call.highlight,
                     u32::from(display.uv_checker)
                         | (u32::from(display.wireframe_only) << 1)
-                        | (u32::from(call.paint.is_some()) << 2),
+                        | (u32::from(call.paint.is_some()) << 2)
+                        | (u32::from(mesh.has_tangents) << 3),
                 ],
                 deform: call.deform,
                 mesh: [mesh.vertex_count, mesh.targets, call.paint.unwrap_or(0), 0],
@@ -2226,6 +2252,43 @@ fn sampler_descriptor(key: SamplerKey) -> wgpu::SamplerDescriptor<'static> {
 }
 
 /// Converts any glTF primitive mode to an indexed list topology.
+/// Per-vertex tangents: `TANGENT` when the primitive has it, else MikkTSpace's from the normals
+/// and `uvs` over `triangles` (ADR-0034). `None` when neither is possible.
+fn tangents(
+    authored: Option<&SharedData>,
+    positions: &SharedData,
+    normals: Option<&SharedData>,
+    uvs: Option<&SharedData>,
+    triangles: Option<&[u32]>,
+    count: usize,
+) -> Option<Vec<[f32; 4]>> {
+    fn elements<const N: usize>(data: &SharedData, count: usize) -> Option<Vec<[f32; N]>> {
+        let width = data.encoding.kind.components();
+        (width >= N && data.count() >= count).then(|| {
+            (0..count)
+                .map(|e| std::array::from_fn(|i| data.values.get(e * width + i) as f32))
+                .collect()
+        })
+    }
+    if let Some(authored) = authored {
+        return elements::<4>(authored, count);
+    }
+    let (normals, uvs, triangles) = (normals?, uvs?, triangles?);
+    let triangles: Vec<[u32; 3]> = triangles
+        .chunks_exact(3)
+        .map(|t| [t[0], t[1], t[2]])
+        .collect();
+    let corners = mishmesh_mesh::tangents::corner_tangents(
+        &elements::<3>(positions, count)?,
+        &elements::<3>(normals, count)?,
+        &elements::<2>(uvs, count)?,
+        &triangles,
+    )?;
+    Some(mishmesh_mesh::tangents::vertex_tangents(
+        count, &triangles, &corners,
+    ))
+}
+
 pub(crate) fn expand(mode: PrimitiveMode, source: &[u32]) -> (Topology, Vec<u32>) {
     let n = source.len();
     match mode {

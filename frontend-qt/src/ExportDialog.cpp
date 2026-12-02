@@ -57,8 +57,16 @@ ExportDialog::ExportDialog(const mishmesh::ExportSettings& settings, QWidget* pa
     bitsForm->addRow(tr("Colors"), m_color);
     bitsForm->addRow(tr("Other attributes"), m_generic);
 
+    m_tangents = new QCheckBox(tr("Write tangents"));
+    m_tangents->setChecked(settings.tangents);
+    m_tangents->setToolTip(tr("Adds MikkTSpace tangents (TANGENT) to meshes whose materials use "
+                              "normal maps or anisotropy and that have none, so every viewer "
+                              "shades them the same. Vertices are split at UV seams; the copy "
+                              "opens without MishMesh's editable polygons."));
+
     auto* form = new QFormLayout;
     form->addRow(tr("Compression"), m_compression);
+    form->addRow(QString(), m_tangents);
 
     m_textures = new QComboBox;
     m_textures->addItem(tr("As Saved"), static_cast<int>(mishmesh::ExportTextures::Keep));
@@ -105,6 +113,7 @@ mishmesh::ExportSettings ExportDialog::settings() const
     mishmesh::ExportSettings settings{};
     settings.compression = static_cast<mishmesh::ExportCompression>(m_compression->currentData().toInt());
     settings.quantize = m_quantize->isChecked();
+    settings.tangents = m_tangents->isChecked();
     settings.position_bits = static_cast<uint8_t>(m_position->value());
     settings.normal_bits = static_cast<uint8_t>(m_normal->value());
     settings.texcoord_bits = static_cast<uint8_t>(m_texcoord->value());

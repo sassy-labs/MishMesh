@@ -15,6 +15,8 @@ const MODELS: &[&str] = &[
     "CesiumMilkTruck/CesiumMilkTruck.glb",
     "MetalRoughSpheres/MetalRoughSpheres.glb",
     "BoxTextured/BoxTextured.glb",
+    "NormalTangentTest/NormalTangentTest.glb",
+    "NormalTangentMirrorTest/NormalTangentMirrorTest.glb",
     "AlphaBlendModeTest/AlphaBlendModeTest.glb",
     "TextureTransformTest/TextureTransformTest.gltf",
     "TextureTransformMultiTest/TextureTransformMultiTest.glb",

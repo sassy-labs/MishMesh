@@ -84,6 +84,8 @@ struct VertexIn {
     @location(4) color: vec4<f32>,
     @location(5) joints: vec4<u32>,
     @location(6) weights: vec4<f32>,
+    // TANGENT, or MikkTSpace's (ADR-0034); valid when draw.flags.w has bit 8.
+    @location(7) tangent: vec4<f32>,
 };
 
 struct VertexOut {
@@ -95,6 +97,8 @@ struct VertexOut {
     @location(4) color: vec4<f32>,
     // Weight painting: the shown joint's weight.
     @location(5) paint: f32,
+    // World-space tangent and the bitangent's sign.
+    @location(6) tangent: vec4<f32>,
 };
 
 @vertex
@@ -127,9 +131,11 @@ fn deformed(v: VertexIn, index: u32) -> VertexOut {
             + joints[min(first + v.joints.w, last)] * v.weights.w;
         world = skin * vec4<f32>(position, 1.0);
         out.normal = (skin * vec4<f32>(normal, 0.0)).xyz;
+        out.tangent = vec4<f32>((skin * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);
     } else {
         world = draw.model * vec4<f32>(position, 1.0);
         out.normal = (draw.normal * vec4<f32>(normal, 0.0)).xyz;
+        out.tangent = vec4<f32>((draw.model * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);
     }
     out.clip = frame.view_proj * world;
     out.world = world.xyz;
@@ -775,6 +781,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     }
     var t = normalize(t_perp);
     var b = cross(ng, t);
+    // The vertex tangent (TANGENT, or MikkTSpace's: ADR-0034) when there is one. Without vertex
+    // normals the spec ignores tangents, so the derived frame stays.
+    let vertex_tangent = in.tangent.xyz - ng * dot(ng, in.tangent.xyz);
+    if (draw.flags.x == 1u && (draw.flags.w & 8u) != 0u && dot(vertex_tangent, vertex_tangent) > 1e-12) {
+        t = normalize(vertex_tangent);
+        b = cross(ng, t) * select(1.0, -1.0, in.tangent.w < 0.0);
+    }
     if (flip) {
         t = -t;
         b = -b;

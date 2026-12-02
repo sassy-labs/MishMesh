@@ -26,6 +26,7 @@ private:
     QComboBox* m_compression;
     QLabel* m_description;
     QCheckBox* m_quantize;
+    QCheckBox* m_tangents;
     QSpinBox* m_position;
     QSpinBox* m_normal;
     QSpinBox* m_texcoord;

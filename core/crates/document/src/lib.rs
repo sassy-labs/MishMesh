@@ -31,7 +31,7 @@ pub use extensions::{
 pub use material_extensions::{
     MaterialAnisotropy, MaterialClearcoat, MaterialDiffuseTransmission, MaterialDispersion,
     MaterialIor, MaterialIridescence, MaterialSheen, MaterialSpecular, MaterialTransmission,
-    MaterialVolume,
+    MaterialVolume, tangent_set,
 };
 pub use physics::{
     Collider, CollisionFilter, Combine, NodeJoint, PhysicsJoint, PhysicsMaterial, RigidBody, Shape,

@@ -70,6 +70,10 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
    WebP encoding, and running export off the UI thread.*
 2. **MikkTSpace tangents**: a command that bakes `TANGENT`; *verify* that normal-mapped meshes
    without tangents render as the spec expects.
+   *2026-12-02 (ADR-0034, Proposed): the viewport ignored `TANGENT` and derived the frame from
+   screen-space derivatives. It now draws with `TANGENT`, or MikkTSpace tangents generated on
+   upload, and File → Export… can write them (vertices split at seams). Morph targets' tangent
+   deltas are still open.*
 3. **Removing extensions**: strip one extension, or every kept unknown one, keeping
    `extensionsUsed`/`extensionsRequired` in step.
 4. **Image and buffer storage**: per image, embedded data URI, external file or GLB buffer view,

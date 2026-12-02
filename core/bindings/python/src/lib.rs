@@ -244,11 +244,13 @@ impl PyDocument {
     /// `compression` is `None`, `"meshopt"` (lossless unless `quantize`) or `"draco"` (always
     /// quantized). The bits say what quantization keeps. `textures` is `None` (as Save writes) or
     /// KTX2 (`KHR_texture_basisu`): `"ktx2"` (ETC1S for colour, UASTC for other data),
-    /// `"ktx2-etc1s"` or `"ktx2-uastc"`; `texture_fallback` keeps the original images too. The
-    /// document isn't marked saved.
+    /// `"ktx2-etc1s"` or `"ktx2-uastc"`; `texture_fallback` keeps the original images too.
+    /// `tangents` writes MikkTSpace tangents where materials need them and primitives have none.
+    /// The document isn't marked saved.
     #[pyo3(signature = (
         path, compression=None, quantize=true, position_bits=14, normal_bits=10,
-        texcoord_bits=12, color_bits=8, generic_bits=12, textures=None, texture_fallback=false
+        texcoord_bits=12, color_bits=8, generic_bits=12, textures=None, texture_fallback=false,
+        tangents=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn export(
@@ -263,6 +265,7 @@ impl PyDocument {
         generic_bits: u8,
         textures: Option<&str>,
         texture_fallback: bool,
+        tangents: bool,
     ) -> PyResult<()> {
         use mishmesh_runtime::{
             Compression, ExportOptions, Ktx2Mode, Quantization, TextureCompression,
@@ -307,6 +310,7 @@ impl PyDocument {
             &ExportOptions {
                 compression,
                 textures,
+                tangents,
             },
         )
         .map_err(PyOSError::new_err)

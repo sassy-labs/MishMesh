@@ -11,3 +11,4 @@
 pub mod decimate;
 pub mod polygon;
 pub mod primitive;
+pub mod tangents;

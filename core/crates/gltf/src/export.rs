@@ -34,6 +34,9 @@ pub struct ExportOptions {
     pub compression: Compression,
     /// How images textures show are written (ADR-0033).
     pub textures: TextureCompression,
+    /// Write MikkTSpace `TANGENT`s for triangle primitives whose material uses a tangent frame
+    /// but that have none (ADR-0034). Vertices split where tangents differ.
+    pub tangents: bool,
 }
 
 /// Writes the document as a self-contained `.glb`; external images are embedded.
@@ -128,6 +131,10 @@ struct Exporter<'r, R: Read> {
     required: std::collections::BTreeSet<&'static str>,
     compression: Compression,
     textures: TextureCompression,
+    tangents: bool,
+    /// Primitives with generated tangents, kept until the export ends: the accessor cache keys
+    /// on data addresses, which freed data would hand on.
+    generated: Vec<Primitive>,
 }
 
 /// What KTX2 export (ADR-0033) writes: the encoded images, which texture shows which, and which
@@ -159,6 +166,8 @@ impl<'r, R: Read> Exporter<'r, R> {
             required: std::collections::BTreeSet::new(),
             compression: options.compression,
             textures: options.textures,
+            tangents: options.tangents,
+            generated: Vec::new(),
         }
     }
 
@@ -479,12 +488,21 @@ impl<'r, R: Read> Exporter<'r, R> {
                     mappings.entry(mapping.primitive).or_default().push(mapping);
                 }
             }
+            // Whether tangents were generated for any of the mesh's primitives.
+            let mut generated_tangents = false;
             for (index, primitive) in read
                 .rows_by_ordered(Primitive::MESH, handle, Primitive::ORDER)
                 .into_iter()
                 .enumerate()
             {
-                let p = self.row(primitive);
+                let mut p = self.row(primitive);
+                if self.tangents
+                    && let Some(tangents) = crate::tangents::with_tangents(read, &p)
+                {
+                    self.generated.push(tangents.clone());
+                    p = tangents;
+                    generated_tangents = true;
+                }
                 let mut extensions = json_extensions(&p.extensions);
                 if let Some(rows) = mappings.get(&(index as u32)) {
                     // One mapping per material and name, listing its variants, in the order
@@ -568,10 +586,11 @@ impl<'r, R: Read> Exporter<'r, R> {
                 });
             }
             let mut extensions = json_extensions(&mesh.extensions);
-            // Lossy compression changes the primitives, so import would drop the polygon form
-            // anyway: it no longer derives them exactly.
+            // Lossy compression and generated tangents change the primitives, so import would
+            // drop the polygon form anyway: it no longer derives them exactly.
             if let Some(polygons) = &mesh.polygons
                 && !self.compression.is_lossy()
+                && !generated_tangents
                 && let Some(editable) = self.editable_mesh(&polygons.0, &material_index)
             {
                 extensions
@@ -1131,7 +1150,10 @@ impl<'r, R: Read> Exporter<'r, R> {
         let mut referenced_by: HashMap<Handle<Image>, Vec<Handle<Texture>>> = HashMap::new();
         for texture in read.rows::<Texture>() {
             let row = self.row(texture);
-            for image in [row.source, webp_source(read, texture)].into_iter().flatten() {
+            for image in [row.source, webp_source(read, texture)]
+                .into_iter()
+                .flatten()
+            {
                 referenced_by.entry(image).or_default().push(texture);
             }
             let Some(&(color, data)) = spaces.get(&texture) else {

@@ -229,3 +229,26 @@ pub(crate) fn register(store: &mut mishmesh_store::Store) {
         MaterialDiffuseTransmission
     );
 }
+
+/// The UV set a material's tangent frame comes from (ADR-0034): its normal texture's, else its
+/// clearcoat normal texture's, else its anisotropy texture's (set 0 when anisotropy has no
+/// texture). `None` when nothing in the material uses a tangent frame.
+pub fn tangent_set(read: &impl mishmesh_store::Read, material: Handle<Material>) -> Option<u32> {
+    let set = |t: &TextureRef| t.transform.and_then(|x| x.tex_coord).unwrap_or(t.tex_coord);
+    let row = read.get_row::<Material>(material).ok()?;
+    if let Some(normal) = &row.normal_texture {
+        return Some(set(normal));
+    }
+    macro_rules! row {
+        ($table:ident) => {
+            read.has_table::<$table>()
+                .then(|| read.rows_by($table::MATERIAL, material).next())
+                .flatten()
+                .and_then(|r| read.get_row::<$table>(r).ok())
+        };
+    }
+    if let Some(normal) = row!(MaterialClearcoat).and_then(|c| c.clearcoat_normal_texture) {
+        return Some(set(&normal));
+    }
+    row!(MaterialAnisotropy).map(|a| a.anisotropy_texture.as_ref().map_or(0, set))
+}

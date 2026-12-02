@@ -33,25 +33,26 @@ mod compression;
 mod container;
 mod export;
 mod import;
-mod ktx2;
 pub mod json;
 pub mod khr;
+mod ktx2;
 mod materials;
 pub mod physics;
 pub mod pointer;
 pub mod spec_gloss;
 mod tables;
+mod tangents;
 
 use std::fmt;
 
 pub use compress::{Compression, Quantization};
-pub use ktx2::{Ktx2Mode, TextureCompression};
 /// Base64 as `data:` URIs use it, for bindings that pass bytes as text.
 pub use container::{base64_decode, base64_encode};
 pub use export::{
     ExportOptions, GENERATOR, GltfFiles, export_glb, export_glb_with, export_gltf,
     export_gltf_embedded, export_gltf_with,
 };
+pub use ktx2::{Ktx2Mode, TextureCompression};
 
 /// The mesh extension holding a polygon form (see the crate docs).
 pub const EDITABLE_MESH: &str = "MISHMESH_editable_mesh";

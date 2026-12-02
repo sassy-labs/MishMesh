@@ -12,9 +12,7 @@ use serde_json::{Value, json};
 fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     let image = image::RgbaImage::from_fn(width, height, |x, y| image::Rgba(pixel(x, y)));
     let mut bytes = std::io::Cursor::new(Vec::new());
-    image
-        .write_to(&mut bytes, image::ImageFormat::Png)
-        .unwrap();
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
     bytes.into_inner()
 }
 
@@ -61,7 +59,10 @@ fn document(shared: bool) -> Store {
         }]
     });
     if shared {
-        json["textures"].as_array_mut().unwrap().push(json!({ "source": 0 }));
+        json["textures"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "source": 0 }));
         json["materials"]
             .as_array_mut()
             .unwrap()
@@ -151,7 +152,10 @@ fn ktx2_replaces_images_and_is_required_without_a_fallback() {
     for (x, expected) in [(1, [255, 0, 0]), (10, [0, 0, 255])] {
         let pixel = pixels.get_pixel(x, 4).0;
         assert!(
-            pixel[..3].iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 24),
+            pixel[..3]
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| a.abs_diff(b) <= 24),
             "{x}: {pixel:?}"
         );
     }

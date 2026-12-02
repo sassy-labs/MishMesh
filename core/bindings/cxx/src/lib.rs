@@ -76,6 +76,9 @@ mod ffi {
         textures: ExportTextures,
         /// With KTX2 textures, keep the original images for viewers without the extension.
         texture_fallback: bool,
+        /// Write MikkTSpace tangents where materials need them and primitives have none
+        /// (ADR-0034).
+        tangents: bool,
         quantize: bool,
         position_bits: u8,
         normal_bits: u8,
@@ -1165,6 +1168,7 @@ fn default_export_settings() -> ffi::ExportSettings {
         compression: ffi::ExportCompression::Uncompressed,
         textures: ffi::ExportTextures::Keep,
         texture_fallback: false,
+        tangents: false,
         quantize: true,
         position_bits: q.position,
         normal_bits: q.normal,
@@ -1213,6 +1217,7 @@ impl Document {
             &ExportOptions {
                 compression,
                 textures,
+                tangents: settings.tangents,
             },
         )
     }

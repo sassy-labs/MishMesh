@@ -169,6 +169,27 @@ impl AttributeData {
     pub fn count(&self) -> usize {
         self.values.len() / self.encoding.kind.components()
     }
+
+    /// The elements at `sources`, in that order, with the same encoding.
+    pub fn gather(&self, sources: &[u32]) -> Self {
+        let width = self.encoding.kind.components();
+        fn pick<T: Copy>(values: &[T], width: usize, sources: &[u32]) -> Vec<T> {
+            sources
+                .iter()
+                .flat_map(|&s| &values[s as usize * width..(s as usize + 1) * width])
+                .copied()
+                .collect()
+        }
+        let values = match &self.values {
+            Values::F32(v) => Values::F32(pick(v, width, sources)),
+            Values::U32(v) => Values::U32(pick(v, width, sources)),
+            Values::I32(v) => Values::I32(pick(v, width, sources)),
+        };
+        Self {
+            encoding: self.encoding,
+            values,
+        }
+    }
 }
 
 /// Shared, immutable attribute data. Primitives that used the same accessor share one of these,

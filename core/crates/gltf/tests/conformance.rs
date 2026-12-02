@@ -12,7 +12,7 @@
 //! row by row; export `.glb`, validate (no errors), re-import, and re-export byte-identically.
 //! Then export compressed (ADR-0018): lossless meshopt must validate and re-open to the same
 //! `.glb`; quantized meshopt and Draco must validate and re-open. So must KTX2 textures without a
-//! fallback (ADR-0033).
+//! fallback (ADR-0033) and generated MikkTSpace tangents (ADR-0034).
 //! Warnings the export adds beyond the original's are reported but don't fail the test.
 
 mod common;
@@ -214,6 +214,13 @@ fn check(sample: &Sample, samples: &Path, out: &Path) -> (Vec<String>, BTreeSet<
             }),
         ),
         (
+            "tangents",
+            ExportOptions {
+                tangents: true,
+                ..Default::default()
+            },
+        ),
+        (
             "ktx2",
             ExportOptions {
                 textures: TextureCompression::Ktx2 {
@@ -239,7 +246,8 @@ fn check(sample: &Sample, samples: &Path, out: &Path) -> (Vec<String>, BTreeSet<
         match load(&file) {
             Ok(reopened) => {
                 let lossless = !options.compression.is_lossy()
-                    && options.textures == TextureCompression::Keep;
+                    && options.textures == TextureCompression::Keep
+                    && !options.tangents;
                 if lossless && export_glb(&reopened) != glb {
                     problems.push(format!("{label} re-import doesn't give back the document"));
                 }

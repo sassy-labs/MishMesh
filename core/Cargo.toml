@@ -34,6 +34,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 pollster = "1.0"
 # Rigid body physics in pure Rust (Apache-2.0), for simulating KHR_physics_rigid_bodies (ADR-0029).
 rapier3d = "0.36"
+# MikkTSpace tangents in safe Rust (Zlib AND (MIT OR Apache-2.0)), matching the reference
+# implementation normal map bakers use (ADR-0034).
+bevy_mikktspace = { version = "1.0", default-features = false, features = ["std"] }
 proc-macro2 = "1"
 proptest = "1"
 pyo3 = "0.30"

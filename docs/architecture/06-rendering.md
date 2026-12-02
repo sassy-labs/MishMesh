@@ -327,10 +327,14 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   a circle facing the viewer (two for point lights), a line the way suns and spots shine, and a
   spot's cone outline; grey, or the selection colours when selected. A click within a light's
   circle selects its node before any mesh behind it; the gizmo then moves and turns it.
-- **Not yet:** tangent attributes (normal mapping derives the tangent frame from
-  screen-space derivatives, like the glTF Sample Viewer's fallback), a second set of joints and
-  weights (`JOINTS_1`/`WEIGHTS_1`) and morphed tangents, decoding textures off the UI thread,
-  and orthographic views.
+- **Tangents (ADR-0034):** normal maps, clearcoat normal maps and anisotropy use the vertex
+  tangent frame: the primitive's `TANGENT`, or MikkTSpace tangents generated on upload from its
+  normals and the UV set the material's tangent frame reads (its bitangent sign flipped for
+  glTF's downward V). Without vertex normals, the frame comes from screen-space derivatives, as
+  the glTF Sample Viewer's fallback does.
+- **Not yet:** a second set of joints and weights (`JOINTS_1`/`WEIGHTS_1`) and morphed tangents
+  (morph targets' `TANGENT` deltas), decoding textures off the UI thread, and orthographic
+  views.
 
 ## Frame flow
 
