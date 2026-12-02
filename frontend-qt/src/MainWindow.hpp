@@ -1,0 +1,151 @@
+#pragma once
+
+#include <optional>
+
+#include "core/MishMesh.hpp"
+
+#include <QHash>
+#include <QMainWindow>
+#include <QMessageBox>
+
+class DocumentController;
+class ContentBrowserPanel;
+class PreviewCache;
+class QAction;
+class QMenu;
+class ViewportArea;
+
+class MainWindow final : public QMainWindow
+{
+    Q_OBJECT
+
+public:
+    // `gpu` may be null (no GPU device, or a headless Qt platform); it must outlive the window.
+    // `python`: the app's one Python interpreter (and its console) works with this window's
+    // document; further windows go without.
+    explicit MainWindow(const mishmesh::Gpu* gpu, QWidget* parent = nullptr, bool python = true);
+
+    void openFile(const QString& path);
+    // For screenshots from scripts: selects the first node named `node` (if given), shows the
+    // first row of `assetTable` in the properties panel, and the bottom panel's view named
+    // `bottomView` (Timeline, Assets, Python).
+    // The Bake Textures window for the selected node's mesh, for screenshots; null if none.
+    QWidget* bakeDialogForScreenshot();
+    // Starts a long ambient occlusion bake of the selected node's mesh, for the status panel.
+    void startOcclusionBakeForScreenshot();
+    void setDisplayForScreenshot(const QString& display);
+    // Quick Look on the first object of `table` in the content browser.
+    QWidget* quickLookForScreenshot(const QString& table);
+
+    // Opens the bottom panel's view menu.
+    void showBottomMenuForScreenshot();
+    void showForScreenshot(const QString& node, const QString& assetTable, const QString& bottomView,
+                           const QStringList& commands = {});
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+    // A .glb or .gltf file dropped on the window opens it.
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
+    // No menu of docks and toolbars on right-click: the panels are fixed, shown from the toolbar.
+    QMenu* createPopupMenu() override { return nullptr; }
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    // Centres the toolbar's status panel on the window, between its neighbours.
+    void placeStatusPanel();
+    class PropertiesPanel* m_properties = nullptr;
+    void buildMenus();
+    QMenu* menuAt(const QString& path);
+    // Adds actions for commands that have none yet (Python can register commands at any time).
+    void addCommandActions();
+    void startPython();
+    // The panels around the viewport: outliner and assets on the left, properties on the right,
+    // timeline and Python below, each shown and hidden as a whole.
+    void buildPanels();
+    // The window's toolbar (unified with the title bar on macOS): panel toggles at the sides, the
+    // gizmo modes in the middle.
+    void buildToolBar();
+    void updateActions();
+    // Lists the document's material variants in View → Material Variant, the shown one checked.
+    void updateVariants();
+    // Offers to save unsaved changes; false if the user cancelled.
+    bool maybeSave();
+    bool saveAs();
+    // Puts `path` at the top of File → Open Recent.
+    void rememberRecent(const QString& path);
+    void fillRecentMenu();
+    // File → Export…: options, then a file name.
+    void exportCopy();
+    // KHR_interactivity (ADR-0019): a notice when a file with graphs opens, and a warning when an
+    // edit may change what they point to.
+    void noteInteractivity();
+    void warnInteractivity();
+    void showNotice(QMessageBox::Icon icon, const QString& text, const QString& details);
+
+    DocumentController* m_controller;
+    // Null where the GPU couldn't start.
+    const mishmesh::Gpu* m_gpu;
+    QMenu* m_recentMenu = nullptr;
+    PreviewCache* m_previews;
+    ContentBrowserPanel* m_browser = nullptr;
+    ViewportArea* m_viewports = nullptr;
+    QAction* m_undo = nullptr;
+    QAction* m_redo = nullptr;
+    QAction* m_save = nullptr;
+    // Show and hide the left, right and bottom panels.
+    // The toolbar, when it's also the title bar (macOS).
+    QWidget* m_titleBar = nullptr;
+    // The toolbar's status panel, placed over the space between these two (placeStatusPanel).
+    class StatusPanel* m_statusPanel = nullptr;
+    QWidget* m_statusLeft = nullptr;
+    QWidget* m_statusRight = nullptr;
+    QAction* m_leftPanel = nullptr;
+    QAction* m_rightPanel = nullptr;
+    QAction* m_bottomPanel = nullptr;
+    // The bottom panel's views (timeline, Python) and its menu of them.
+    class QStackedWidget* m_bottomViews = nullptr;
+    class QComboBox* m_bottomChooser = nullptr;
+    // The last export's options, offered again for the session.
+    mishmesh::ExportSettings m_exportSettings = mishmesh::default_export_settings();
+    // Whether this document's first interactivity warning was shown as a dialog.
+    bool m_interactivityWarned = false;
+    // Actions for registered commands, by command id, and the menus they're in, by path.
+    QHash<QString, QAction*> m_commands;
+    QHash<QString, QMenu*> m_menus;
+    // The toolbar's Object/Edit mode switch and, in edit mode, the point/edge/face select modes.
+    class SegmentedControl* m_modeSwitch = nullptr;
+    class SegmentedControl* m_selectModes = nullptr;
+    QAction* m_selectModesItem = nullptr;
+    // Sculpt and weight paint (brushes in edit mode): the sculpt tools (on the shelf), the joint
+    // weights are painted for, and the brush's size, strength and symmetry.
+    QList<QAction*> m_sculptTools;
+    class QComboBox* m_joint = nullptr;
+    QAction* m_jointItem = nullptr;
+    QAction* m_brushItem = nullptr;
+    class QSlider* m_brushRadius = nullptr;
+    class QSlider* m_brushStrength = nullptr;
+    class QCheckBox* m_brushSymmetry = nullptr;
+    void runBrush(const QJsonObject& settings);
+    // The viewport's tool shelf (ADR-0031): the mode's tools down its left side, as Blender's
+    // toolbar. Its buttons show only in edit mode, or only in object mode.
+    class QToolBar* m_toolShelf = nullptr;
+    QList<QAction*> m_editTools;
+    QList<QAction*> m_objectTools;
+    // Top-level menus for commands go before this one (View).
+    QAction* m_commandMenusBefore = nullptr;
+    QMenu* m_variants = nullptr;
+    // The toolbar's button for the same menu, enabled when the document has variants.
+    QAction* m_variantButton = nullptr;
+    class TimelinePanel* m_timeline = nullptr;
+    // The physics simulation (ADR-0029): Simulate's action, and the timer stepping it.
+    QAction* m_simulate = nullptr;
+    class QTimer* m_physicsTimer = nullptr;
+    class QElapsedTimer* m_physicsClock = nullptr;
+    void setSimulating(bool on);
+    // What the variant menu lists: (packed handle, name), the default first with handle 0.
+    QList<std::pair<quint64, QString>> m_variantItems;
+    class PythonConsole* m_console = nullptr;
+    // The Python command registry's version the menus were last brought up to.
+    quint64 m_pythonCommands = 0;
+};

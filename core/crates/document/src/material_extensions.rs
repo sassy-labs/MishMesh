@@ -1,0 +1,231 @@
+//! glTF's PBR material extensions (ADR-0018), one attached table each: a row gives its material
+//! the extension, with the extension's factors and texture references; a material without a row
+//! doesn't use it. Field defaults are the extensions' own.
+
+use mishmesh_store::{Handle, Table};
+
+use crate::{Material, TextureRef};
+
+/// `KHR_materials_ior`: the index of refraction of the material's dielectric part.
+#[derive(Table, Clone, Debug, PartialEq)]
+#[table(class = Authored)]
+pub struct MaterialIor {
+    #[index]
+    pub material: Option<Handle<Material>>,
+    pub ior: f32,
+}
+
+impl Default for MaterialIor {
+    fn default() -> Self {
+        Self {
+            material: None,
+            ior: 1.5,
+        }
+    }
+}
+
+/// `KHR_materials_specular`: the strength (texture alpha) and colour (texture RGB) of the
+/// dielectric specular reflection.
+#[derive(Table, Clone, Debug, PartialEq)]
+#[table(class = Authored)]
+pub struct MaterialSpecular {
+    #[index]
+    pub material: Option<Handle<Material>>,
+    pub specular_factor: f32,
+    pub specular_texture: Option<TextureRef>,
+    #[hint(color)]
+    pub specular_color_factor: [f32; 3],
+    pub specular_color_texture: Option<TextureRef>,
+}
+
+impl Default for MaterialSpecular {
+    fn default() -> Self {
+        Self {
+            material: None,
+            specular_factor: 1.0,
+            specular_texture: None,
+            specular_color_factor: [1.0; 3],
+            specular_color_texture: None,
+        }
+    }
+}
+
+/// `KHR_materials_clearcoat`: a clear coat over the material (strength in the texture's red,
+/// roughness in the green), with its own normal map.
+#[derive(Table, Clone, Debug, PartialEq)]
+#[table(class = Authored)]
+pub struct MaterialClearcoat {
+    #[index]
+    pub material: Option<Handle<Material>>,
+    pub clearcoat_factor: f32,
+    pub clearcoat_texture: Option<TextureRef>,
+    pub clearcoat_roughness_factor: f32,
+    pub clearcoat_roughness_texture: Option<TextureRef>,
+    pub clearcoat_normal_texture: Option<TextureRef>,
+    pub clearcoat_normal_scale: f32,
+}
+
+impl Default for MaterialClearcoat {
+    fn default() -> Self {
+        Self {
+            material: None,
+            clearcoat_factor: 0.0,
+            clearcoat_texture: None,
+            clearcoat_roughness_factor: 0.0,
+            clearcoat_roughness_texture: None,
+            clearcoat_normal_texture: None,
+            clearcoat_normal_scale: 1.0,
+        }
+    }
+}
+
+/// `KHR_materials_sheen`: a cloth-like sheen (colour in the texture's RGB, roughness in its
+/// alpha).
+#[derive(Table, Clone, Debug, Default, PartialEq)]
+#[table(class = Authored)]
+pub struct MaterialSheen {
+    #[index]
+    pub material: Option<Handle<Material>>,
+    #[hint(color)]
+    pub sheen_color_factor: [f32; 3],
+    pub sheen_color_texture: Option<TextureRef>,
+    pub sheen_roughness_factor: f32,
+    pub sheen_roughness_texture: Option<TextureRef>,
+}
+
+/// `KHR_materials_transmission`: how much light passes through the surface (texture red).
+#[derive(Table, Clone, Debug, Default, PartialEq)]
+#[table(class = Authored)]
+pub struct MaterialTransmission {
+    #[index]
+    pub material: Option<Handle<Material>>,
+    pub transmission_factor: f32,
+    pub transmission_texture: Option<TextureRef>,
+}
+
+/// `KHR_materials_volume`: the thickness (texture green) and absorption of the volume behind a
+/// transmissive or diffusely transmissive surface.
+#[derive(Table, Clone, Debug, PartialEq)]
+#[table(class = Authored)]
+pub struct MaterialVolume {
+    #[index]
+    pub material: Option<Handle<Material>>,
+    pub thickness_factor: f32,
+    pub thickness_texture: Option<TextureRef>,
+    /// `None`: light isn't absorbed (the extension's infinite default).
+    pub attenuation_distance: Option<f32>,
+    #[hint(color)]
+    pub attenuation_color: [f32; 3],
+}
+
+impl Default for MaterialVolume {
+    fn default() -> Self {
+        Self {
+            material: None,
+            thickness_factor: 0.0,
+            thickness_texture: None,
+            attenuation_distance: None,
+            attenuation_color: [1.0; 3],
+        }
+    }
+}
+
+/// `KHR_materials_iridescence`: a thin film on the surface (strength in the texture's red, film
+/// thickness in nanometres between the minimum and maximum by the thickness texture's green).
+#[derive(Table, Clone, Debug, PartialEq)]
+#[table(class = Authored)]
+pub struct MaterialIridescence {
+    #[index]
+    pub material: Option<Handle<Material>>,
+    pub iridescence_factor: f32,
+    pub iridescence_texture: Option<TextureRef>,
+    pub iridescence_ior: f32,
+    pub iridescence_thickness_minimum: f32,
+    pub iridescence_thickness_maximum: f32,
+    pub iridescence_thickness_texture: Option<TextureRef>,
+}
+
+impl Default for MaterialIridescence {
+    fn default() -> Self {
+        Self {
+            material: None,
+            iridescence_factor: 0.0,
+            iridescence_texture: None,
+            iridescence_ior: 1.3,
+            iridescence_thickness_minimum: 100.0,
+            iridescence_thickness_maximum: 400.0,
+            iridescence_thickness_texture: None,
+        }
+    }
+}
+
+/// `KHR_materials_anisotropy`: specular highlights stretched along a direction (radians from the
+/// tangent; the texture's red and green give a direction, its blue a strength).
+#[derive(Table, Clone, Debug, Default, PartialEq)]
+#[table(class = Authored)]
+pub struct MaterialAnisotropy {
+    #[index]
+    pub material: Option<Handle<Material>>,
+    pub anisotropy_strength: f32,
+    #[hint(angle)]
+    pub anisotropy_rotation: f32,
+    pub anisotropy_texture: Option<TextureRef>,
+}
+
+/// `KHR_materials_dispersion`: how much the index of refraction varies with wavelength, as 20 /
+/// Abbe number.
+#[derive(Table, Clone, Debug, Default, PartialEq)]
+#[table(class = Authored)]
+pub struct MaterialDispersion {
+    #[index]
+    pub material: Option<Handle<Material>>,
+    pub dispersion: f32,
+}
+
+/// `KHR_materials_diffuse_transmission`: light scattered through thin surfaces such as leaves and
+/// paper (strength in the texture's alpha, colour in the colour texture's RGB).
+#[derive(Table, Clone, Debug, PartialEq)]
+#[table(class = Authored)]
+pub struct MaterialDiffuseTransmission {
+    #[index]
+    pub material: Option<Handle<Material>>,
+    pub diffuse_transmission_factor: f32,
+    pub diffuse_transmission_texture: Option<TextureRef>,
+    #[hint(color)]
+    pub diffuse_transmission_color_factor: [f32; 3],
+    pub diffuse_transmission_color_texture: Option<TextureRef>,
+}
+
+impl Default for MaterialDiffuseTransmission {
+    fn default() -> Self {
+        Self {
+            material: None,
+            diffuse_transmission_factor: 0.0,
+            diffuse_transmission_texture: None,
+            diffuse_transmission_color_factor: [1.0; 3],
+            diffuse_transmission_color_texture: None,
+        }
+    }
+}
+
+/// Registers the tables; deleting a material deletes its extension rows.
+pub(crate) fn register(store: &mut mishmesh_store::Store) {
+    macro_rules! tables {
+        ($($table:ident),*) => {$(
+            store.register::<$table>();
+            store.cascade_delete($table::MATERIAL);
+        )*};
+    }
+    tables!(
+        MaterialIor,
+        MaterialSpecular,
+        MaterialClearcoat,
+        MaterialSheen,
+        MaterialTransmission,
+        MaterialVolume,
+        MaterialIridescence,
+        MaterialAnisotropy,
+        MaterialDispersion,
+        MaterialDiffuseTransmission
+    );
+}

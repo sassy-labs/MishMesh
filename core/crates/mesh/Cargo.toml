@@ -1,0 +1,15 @@
+[package]
+name = "mishmesh-mesh"
+description = "Editable polygon form and glTF-shaped primitive form of meshes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mishmesh-store.workspace = true
+glam.workspace = true
+meshopt.workspace = true
+
+[lints]
+workspace = true

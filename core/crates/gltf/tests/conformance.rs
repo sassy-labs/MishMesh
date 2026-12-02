@@ -1,0 +1,282 @@
+//! Conformance against the Khronos glTF sample models and validator.
+//!
+//! Needs downloads, so it's ignored by default:
+//!
+//! ```sh
+//! python3 scripts/fetch-gltf-samples.py           # core and supported-extension samples (~42 MB)
+//! npm install --prefix tools/gltf-validator      # Khronos glTF validator
+//! cargo test -p mishmesh-gltf --test conformance -- --ignored --nocapture
+//! ```
+//!
+//! For every model: import it; export `.gltf` + files, validate (no errors), re-import and compare
+//! row by row; export `.glb`, validate (no errors), re-import, and re-export byte-identically.
+//! Then export compressed (ADR-0018): lossless meshopt must validate and re-open to the same
+//! `.glb`; quantized meshopt and Draco must validate and re-open.
+//! Warnings the export adds beyond the original's are reported but don't fail the test.
+
+mod common;
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use mishmesh_gltf::{
+    Compression, ExportOptions, Quantization, export_glb, export_glb_with, export_gltf, import,
+};
+use mishmesh_store::Store;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Sample {
+    name: String,
+    file: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Report {
+    errors: usize,
+    messages: Vec<Message>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Message {
+    severity: String,
+    code: String,
+    message: String,
+    pointer: Option<String>,
+}
+
+fn manifest_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn validator() -> PathBuf {
+    manifest_dir().join("../../../tools/gltf-validator")
+}
+
+fn validate(file: &Path) -> Report {
+    let output = Command::new("node")
+        .arg(validator().join("validate.mjs"))
+        .arg(file)
+        .output()
+        .expect("node runs");
+    assert!(
+        output.status.success(),
+        "validator failed on {}: {}",
+        file.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("validator prints a JSON report")
+}
+
+fn warning_codes(report: &Report) -> BTreeSet<String> {
+    report
+        .messages
+        .iter()
+        .filter(|m| m.severity == "warning")
+        .map(|m| m.code.clone())
+        .collect()
+}
+
+fn describe(report: &Report) -> String {
+    report
+        .messages
+        .iter()
+        .filter(|m| m.severity == "error")
+        .take(5)
+        .map(|m| {
+            format!(
+                "{} {} ({})",
+                m.code,
+                m.message,
+                m.pointer.as_deref().unwrap_or("-")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Loads `file`, resolving URIs (percent-encoded, per RFC 3986) next to it.
+fn load(file: &Path) -> Result<Store, String> {
+    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+    let directory = file.parent().expect("file has a directory").to_owned();
+    let mut resolve =
+        |uri: &str| std::fs::read(directory.join(percent_decode(uri))).map_err(|e| e.to_string());
+    let mut store = Store::new();
+    import(&bytes, &mut resolve, &mut store).map_err(|e| e.to_string())?;
+    Ok(store)
+}
+
+fn percent_decode(uri: &str) -> String {
+    let bytes = uri.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Runs every check on one model; returns the problems found and the warnings the export added.
+fn check(sample: &Sample, samples: &Path, out: &Path) -> (Vec<String>, BTreeSet<String>) {
+    let mut problems = Vec::new();
+    let original_file = samples.join(&sample.file);
+    let original = validate(&original_file);
+    let first = match load(&original_file) {
+        Ok(store) => store,
+        Err(error) => return (vec![format!("import: {error}")], BTreeSet::new()),
+    };
+
+    // .gltf + files: validate, re-import, compare row by row.
+    let directory = out.join(&sample.name);
+    std::fs::create_dir_all(&directory).unwrap();
+    let exported = export_gltf(&first, "exported.bin");
+    let gltf_file = directory.join("exported.gltf");
+    std::fs::write(&gltf_file, &exported.json).unwrap();
+    for (uri, bytes) in &exported.files {
+        let path = directory.join(percent_decode(uri));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let gltf_report = validate(&gltf_file);
+    if gltf_report.errors > 0 {
+        problems.push(format!(
+            ".gltf export: {} errors: {}",
+            gltf_report.errors,
+            describe(&gltf_report)
+        ));
+    }
+    match load(&gltf_file) {
+        Ok(second) => {
+            if let Err(difference) = common::same_document(&first, &second) {
+                problems.push(format!(".gltf round trip differs: {difference}"));
+            }
+        }
+        Err(error) => problems.push(format!(".gltf re-import: {error}")),
+    }
+
+    // .glb: validate, re-import, re-export byte-identically.
+    let glb = export_glb(&first);
+    let glb_file = directory.join("exported.glb");
+    std::fs::write(&glb_file, &glb).unwrap();
+    let glb_report = validate(&glb_file);
+    if glb_report.errors > 0 {
+        problems.push(format!(
+            ".glb export: {} errors: {}",
+            glb_report.errors,
+            describe(&glb_report)
+        ));
+    }
+    match load(&glb_file) {
+        Ok(third) => {
+            if export_glb(&third) != glb {
+                problems.push(".glb re-export isn't byte-identical".into());
+            }
+        }
+        Err(error) => problems.push(format!(".glb re-import: {error}")),
+    }
+
+    // Compressed .glb files.
+    let mut compressed_warnings = BTreeSet::new();
+    for (label, compression) in [
+        ("meshopt", Compression::Meshopt { quantization: None }),
+        (
+            "meshopt-quantized",
+            Compression::Meshopt {
+                quantization: Some(Quantization::default()),
+            },
+        ),
+        (
+            "draco",
+            Compression::Draco {
+                quantization: Quantization::default(),
+            },
+        ),
+    ] {
+        let bytes = export_glb_with(&first, &ExportOptions { compression });
+        let file = directory.join(format!("exported-{label}.glb"));
+        std::fs::write(&file, &bytes).unwrap();
+        let report = validate(&file);
+        if report.errors > 0 {
+            problems.push(format!(
+                "{label} export: {} errors: {}",
+                report.errors,
+                describe(&report)
+            ));
+        }
+        compressed_warnings.extend(warning_codes(&report));
+        match load(&file) {
+            Ok(reopened) => {
+                if !compression.is_lossy() && export_glb(&reopened) != glb {
+                    problems.push(format!("{label} re-import doesn't give back the document"));
+                }
+            }
+            Err(error) => problems.push(format!("{label} re-import: {error}")),
+        }
+    }
+
+    let added = &(&(&warning_codes(&gltf_report) | &warning_codes(&glb_report))
+        | &compressed_warnings)
+        - &warning_codes(&original);
+    (problems, added)
+}
+
+#[test]
+#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
+fn sample_models_round_trip_and_validate() {
+    let samples = manifest_dir().join("tests/samples");
+    let manifest = std::fs::read(samples.join("manifest.json"))
+        .expect("no samples: run python3 scripts/fetch-gltf-samples.py");
+    assert!(
+        validator().join("node_modules/gltf-validator").exists(),
+        "no validator: run npm install --prefix tools/gltf-validator"
+    );
+    let manifest: Vec<Sample> = serde_json::from_slice(&manifest).unwrap();
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("conformance");
+    let _ = std::fs::remove_dir_all(&out);
+
+    let mut failures = HashMap::new();
+    let mut added_warnings = Vec::new();
+    for sample in &manifest {
+        let (problems, added) = check(sample, &samples, &out);
+        let status = if problems.is_empty() { "ok" } else { "FAILED" };
+        println!("{status:>6}  {}", sample.name);
+        if !added.is_empty() {
+            added_warnings.push(format!(
+                "{}: {}",
+                sample.name,
+                added.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if !problems.is_empty() {
+            failures.insert(sample.name.clone(), problems);
+        }
+    }
+    for line in &added_warnings {
+        println!("new warnings  {line}");
+    }
+    let mut report: Vec<_> = failures
+        .iter()
+        .map(|(name, problems)| format!("{name}:\n  {}", problems.join("\n  ")))
+        .collect();
+    report.sort();
+    assert!(
+        failures.is_empty(),
+        "{} of {} models failed:\n{}",
+        failures.len(),
+        manifest.len(),
+        report.join("\n")
+    );
+}

@@ -1,0 +1,2126 @@
+//! Pointer input: one state machine for clicks, camera drags and gizmo drags.
+//!
+//! Left button: pressing a gizmo handle drags the handle (one undo step, the camera stays put);
+//! what that does depends on the gizmo mode (move, rotate or scale).
+//! Pressing anywhere else and dragging past a few pixels orbits the camera (Shift pans); releasing
+//! before that is a click, which selects the node under the cursor (Shift toggles it) or clears
+//! the selection over empty space. Middle drag orbits (Shift pans); the wheel zooms.
+//!
+//! In edit mode, clicks select the edited mesh's points, edges or faces (whichever the select
+//! mode picks; Shift toggles, empty space clears), and the gizmo sits at the selected points'
+//! centre, along the world axes, moving, rotating or scaling them.
+//!
+//! Modal tools run between a start and a click, as in Blender: inset (`mesh.inset`) widens its
+//! border as the pointer moves towards the selection's centre; bevel (`mesh.bevel`) widens as it
+//! moves away from the selected edges' centre; loop cut (`mesh.loop_cut`) previews
+//! the cuts across the ring of the edge under the pointer, the wheel setting how many. A left
+//! click or Return confirms (one undo step), a right click or Esc cancels.
+//!
+//! The knife (`mesh.knife`) and bisect (`mesh.bisect`) draw first and cut once. The knife's
+//! clicks add points to its path (snapping to points, then edges, Ctrl to an edge's middle, Shift
+//! to neither) and previews the cut on to the pointer; Return confirms, Esc or a right click
+//! cancels. Bisect cuts the selected faces along a line dragged across the view, when the button
+//! comes up.
+
+use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
+use mishmesh_document::Node;
+use mishmesh_mesh::polygon::SelectOp;
+use mishmesh_runtime::{Document, SelectMode, pack};
+use mishmesh_store::{Handle, Read};
+use serde_json::json;
+
+use crate::camera::{AxisView, OrbitCamera};
+use crate::gizmo::{
+    Gizmo, GizmoChange, GizmoDrag, GizmoHandle, GizmoMode, OverlayVertex, View, WORLD_AXES, ribbon,
+};
+use crate::scene;
+use crate::{Button, Modifiers};
+
+/// Pixels a press may move and still count as a click.
+const CLICK_SLOP: f32 = 4.0;
+
+// There's one gesture per viewport, so the size of the gizmo variant doesn't matter.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug)]
+enum Gesture {
+    Idle,
+    /// Dragging a light's or camera's value handle in edit mode.
+    Value {
+        node: Handle<Node>,
+        handle: crate::handles::ValueHandle,
+    },
+    /// Left button down, not yet a click or a drag.
+    Pending {
+        start: Vec2,
+        shift: bool,
+    },
+    Orbit {
+        button: Button,
+        last: Vec2,
+    },
+    /// Left button down on the navigation cube: a click turns the view to the face or axis
+    /// under it, a drag orbits.
+    Cube {
+        start: Vec2,
+        last: Vec2,
+        dragged: bool,
+    },
+    Pan {
+        button: Button,
+        last: Vec2,
+    },
+    Gizmo {
+        drag: GizmoDrag,
+        node: Handle<Node>,
+        start: Transform,
+        /// Turns world-space movement into the parent's space.
+        to_parent: Mat3,
+        /// The parent's world rotation, to turn world rotations into local ones.
+        parent_rotation: Quat,
+    },
+    /// A gizmo drag in edit mode, transforming the selected points.
+    Elements {
+        drag: GizmoDrag,
+        origin: Vec3,
+        /// World to the mesh's space.
+        to_mesh: Mat4,
+        /// The selected points and their world positions when the drag started.
+        start: Vec<(u32, Vec3)>,
+    },
+    /// The inset tool: the border is as wide as the pointer has come closer to `centre` than it
+    /// started, in the mesh's units.
+    /// A sculpt or weight paint stroke (see `brushes`).
+    Brush(crate::brushes::Stroke),
+    /// The bevel tool: the bevel widens as the pointer moves away from the selection's centre,
+    /// bevelling again from the unbevelled mesh each time.
+    Bevel {
+        centre: Vec2,
+        initial: f32,
+        /// Mesh units per pixel at the selection's depth.
+        per_pixel: f32,
+        width: f32,
+    },
+    Inset {
+        centre: Vec2,
+        initial: f32,
+        /// Mesh units per pixel at the selection's depth.
+        per_pixel: f32,
+        /// The inner rim's points: where they are at zero width, and their offset per unit width.
+        start: Vec<(u32, Vec3, Vec3)>,
+    },
+    /// The extrude tool: the new elements follow the pointer from where they were extruded,
+    /// along `direction` (the selection's normal, in Local orientation) or else in the plane
+    /// facing the view.
+    Extrude {
+        origin: Vec3,
+        direction: Option<Vec3>,
+        grab: Vec3,
+        to_mesh: Mat4,
+        /// The selected points and where they start, in world space.
+        start: Vec<(u32, Vec3)>,
+    },
+    /// The knife: the path clicked so far and the point under the pointer.
+    Knife {
+        path: Vec<crate::slicing::KnifePoint>,
+        hover: Option<crate::slicing::KnifePoint>,
+    },
+    /// Bisect: the line being dragged, once the button is down.
+    Bisect {
+        start: Option<Vec2>,
+        end: Vec2,
+    },
+    /// The loop cut tool: the edge under the pointer, if any, and how many cuts.
+    LoopCut {
+        edge: Option<u32>,
+        cuts: u32,
+        /// Wheel movement not yet worth a whole cut (trackpads send fractions).
+        scroll: f32,
+    },
+}
+
+/// The loop cut preview's colour (linear) and width in pixels.
+const PREVIEW_COLOR: [f32; 4] = [1.0, 0.75, 0.0, 1.0];
+const PREVIEW_WIDTH: f32 = 2.0;
+
+/// A node's local TRS when a drag started.
+#[derive(Clone, Copy, Debug)]
+struct Transform {
+    translation: Vec3,
+    rotation: Quat,
+    scale: Vec3,
+}
+
+/// Which way the gizmo's axes point: the world's, or (Local) the active node's own in object
+/// mode and the selection's normal in edit mode. Scale always follows a node's own axes, since
+/// glTF scales per local axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Orientation {
+    #[default]
+    Global,
+    Local,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Controller {
+    pub camera: OrbitCamera,
+    pub mode: GizmoMode,
+    gesture: Gesture,
+    /// The handle under the pointer (or being dragged), drawn highlighted.
+    pub hot: Option<GizmoHandle>,
+    /// Edit mode's light or camera handle under the pointer (or being dragged).
+    pub value_hot: Option<crate::handles::ValueHandle>,
+    /// Pixels per point, for sizing the navigation cube.
+    pub ui_scale: f32,
+    /// The navigation cube's face or axis under the pointer.
+    pub cube_hot: Option<AxisView>,
+    /// A turn to an axis view in progress.
+    pub turn: Option<Turn>,
+    /// The camera node the view looks through, following it, until the view is navigated.
+    pub through: Option<Handle<Node>>,
+    /// The camera node the preview keeps showing whatever is selected.
+    pub pinned: Option<Handle<Node>>,
+    /// Where the camera preview was last drawn, for clicks on it.
+    pub preview: Option<crate::PreviewLayout>,
+    /// Whether the camera preview is folded down to its title bar.
+    pub preview_collapsed: bool,
+    /// Keys held now: Shift makes gizmo drags a tenth as fast, Ctrl snaps them.
+    pub modifiers: Modifiers,
+    pub orientation: Orientation,
+    /// The pointer as gizmo drags see it: it moves a tenth as far while Shift is held.
+    pointer: Vec2,
+    last_pointer: Vec2,
+    /// The brush ring under the pointer, in sculpt and weight paint modes.
+    pub brush_hover: Option<crate::brushes::Hover>,
+}
+
+/// The view turning towards an axis view, a frame at a time.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Turn {
+    from: (f32, f32),
+    to: (f32, f32),
+    /// 0 to 1.
+    progress: f32,
+}
+
+/// Frames a turn to an axis view takes (about a quarter of a second at 60 Hz).
+const TURN_FRAMES: f32 = 14.0;
+
+impl Default for Controller {
+    fn default() -> Self {
+        Self {
+            camera: OrbitCamera::default(),
+            mode: GizmoMode::default(),
+            gesture: Gesture::Idle,
+            hot: None,
+            value_hot: None,
+            ui_scale: 1.0,
+            cube_hot: None,
+            turn: None,
+            through: None,
+            pinned: None,
+            preview: None,
+            preview_collapsed: false,
+            modifiers: Modifiers::default(),
+            orientation: Orientation::default(),
+            pointer: Vec2::ZERO,
+            last_pointer: Vec2::ZERO,
+            brush_hover: None,
+        }
+    }
+}
+
+impl Controller {
+    /// The navigation cube as the view shows it now.
+    pub fn nav_cube(&self, size: Vec2) -> crate::navcube::NavCube {
+        crate::navcube::NavCube::new(&self.camera, size, self.ui_scale)
+    }
+
+    /// Stops looking through a camera, carrying on from its view with the viewport's own
+    /// clipping. Navigating the view does this.
+    pub fn leave_camera(&mut self) {
+        if self.through.take().is_some() {
+            self.camera.clip = None;
+        }
+    }
+
+    /// Starts turning the view to look from `view`'s side, levelling it.
+    pub fn turn_to(&mut self, view: AxisView) {
+        self.leave_camera();
+        let (yaw, pitch) = view.angles();
+        // The short way round.
+        let delta = (yaw - self.camera.yaw + std::f32::consts::PI)
+            .rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        self.camera.roll = 0.0;
+        self.turn = Some(Turn {
+            from: (self.camera.yaw, self.camera.pitch),
+            to: (self.camera.yaw + delta, pitch),
+            progress: 0.0,
+        });
+    }
+
+    /// Advances a turn by a frame. Returns whether it's still going (render again).
+    pub fn step_turn(&mut self) -> bool {
+        let Some(turn) = &mut self.turn else {
+            return false;
+        };
+        turn.progress = (turn.progress + 1.0 / TURN_FRAMES).min(1.0);
+        let t = turn.progress;
+        let eased = t * t * (3.0 - 2.0 * t);
+        self.camera.yaw = turn.from.0 + (turn.to.0 - turn.from.0) * eased;
+        self.camera.pitch = turn.from.1 + (turn.to.1 - turn.from.1) * eased;
+        if t >= 1.0 {
+            self.turn = None;
+            return false;
+        }
+        true
+    }
+
+    /// The gizmo for the active node, or in edit mode for the selected elements, if any.
+    pub fn gizmo(&self, document: &Document, size: Vec2) -> Option<Gizmo> {
+        // Brushes have no gizmo.
+        if mishmesh_runtime::brush::mode(document.store())
+            != mishmesh_runtime::brush::BrushMode::None
+        {
+            return None;
+        }
+        if let Some(state) = document.edit_mode() {
+            let editable = document.editable()?;
+            let world = scene::world_matrix(document.store(), state.node);
+            let points = editable.form.selected_points();
+            if points.is_empty() {
+                return None;
+            }
+            let sum: Vec3 = points
+                .iter()
+                .map(|&p| world.transform_point3(Vec3::from_array(editable.form.position(p))))
+                .sum();
+            let view = View::new(&self.camera, size);
+            let axes = match self.orientation {
+                Orientation::Local => {
+                    normal_frame(&editable.form, state.domain, world).unwrap_or(WORLD_AXES)
+                }
+                Orientation::Global => WORLD_AXES,
+            };
+            return Some(Gizmo::new(
+                self.mode,
+                sum / points.len() as f32,
+                axes,
+                &view,
+            ));
+        }
+        let node = *document.selection().last()?;
+        let world = scene::world_matrix(document.store(), node);
+        let axes = match (self.mode, self.orientation) {
+            // Scale is per local axis, so its handles follow the node's own axes.
+            (GizmoMode::Scale, _) | (_, Orientation::Local) => {
+                [world.x_axis, world.y_axis, world.z_axis]
+                    .map(|axis| axis.truncate())
+                    .iter()
+                    .zip(WORLD_AXES)
+                    .map(|(axis, fallback)| axis.normalize_or(fallback))
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .expect("three axes")
+            }
+            _ => WORLD_AXES,
+        };
+        let view = View::new(&self.camera, size);
+        Some(Gizmo::new(self.mode, world.w_axis.truncate(), axes, &view))
+    }
+
+    /// Switches the gizmo mode; not mid-drag. Returns whether it changed.
+    pub fn set_mode(&mut self, mode: GizmoMode) -> bool {
+        if mode == self.mode
+            || matches!(
+                self.gesture,
+                Gesture::Gizmo { .. }
+                    | Gesture::Elements { .. }
+                    | Gesture::Inset { .. }
+                    | Gesture::Bevel { .. }
+                    | Gesture::LoopCut { .. }
+                    | Gesture::Knife { .. }
+                    | Gesture::Bisect { .. }
+            )
+        {
+            return false;
+        }
+        self.mode = mode;
+        self.hot = None;
+        true
+    }
+
+    /// Starts the modal tool for command `id` with the pointer at `pixel`. Returns whether this
+    /// command is a tool that started; if not, the caller runs the command as usual.
+    pub fn start_tool(
+        &mut self,
+        document: &mut Document,
+        size: Vec2,
+        pixel: Vec2,
+        id: &str,
+    ) -> bool {
+        if !matches!(self.gesture, Gesture::Idle) || document.edit_mode().is_none() {
+            return false;
+        }
+        match id {
+            "mesh.inset" => self.start_inset(document, size, pixel),
+            "mesh.bevel" => self.start_bevel(document, size, pixel),
+            "mesh.extrude" => self.start_extrude(document, size, pixel),
+            "mesh.loop_cut" => {
+                self.gesture = Gesture::LoopCut {
+                    edge: self.edge_under(document, size, pixel),
+                    cuts: 1,
+                    scroll: 0.0,
+                };
+                self.hot = None;
+                true
+            }
+            "mesh.knife" => {
+                let view = View::new(&self.camera, size);
+                self.gesture = Gesture::Knife {
+                    path: Vec::new(),
+                    hover: self.knife_point(document, &view, pixel),
+                };
+                self.hot = None;
+                true
+            }
+            "mesh.bisect" => {
+                self.gesture = Gesture::Bisect {
+                    start: None,
+                    end: pixel,
+                };
+                self.hot = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The knife point under `pixel`, as the held keys snap it.
+    fn knife_point(
+        &self,
+        document: &Document,
+        view: &View,
+        pixel: Vec2,
+    ) -> Option<crate::slicing::KnifePoint> {
+        crate::slicing::knife_point(
+            document,
+            view,
+            pixel,
+            self.modifiers.shift,
+            self.modifiers.ctrl,
+        )
+    }
+
+    /// The edited mesh's edge under `pixel`, if any.
+    pub(crate) fn edge_under(&self, document: &Document, size: Vec2, pixel: Vec2) -> Option<u32> {
+        let state = document.edit_mode()?;
+        let editable = document.editable()?;
+        let world = scene::world_matrix(document.store(), state.node);
+        let view = View::new(&self.camera, size);
+        crate::edit::pick(
+            document.store(),
+            &editable.form,
+            world,
+            mishmesh_mesh::polygon::SelectDomain::Edge,
+            &view,
+            pixel,
+        )
+    }
+
+    fn start_extrude(&mut self, document: &mut Document, size: Vec2, pixel: Vec2) -> bool {
+        let Some(state) = document.edit_mode() else {
+            return false;
+        };
+        let before = document.editable();
+        document.begin_interaction("Extrude");
+        let _ = document.run("mesh.extrude", &json!({}));
+        let editable = match (before, document.editable()) {
+            (Some(before), Some(after)) if !std::sync::Arc::ptr_eq(&before, &after) => after,
+            _ => {
+                // Nothing to extrude.
+                document.cancel_interaction();
+                return false;
+            }
+        };
+        let world = scene::world_matrix(document.store(), state.node);
+        let start: Vec<(u32, Vec3)> = editable
+            .form
+            .selected_points()
+            .into_iter()
+            .map(|p| {
+                (
+                    p,
+                    world.transform_point3(Vec3::from(editable.form.position(p))),
+                )
+            })
+            .collect();
+        let origin = start.iter().map(|&(_, at)| at).sum::<Vec3>() / start.len().max(1) as f32;
+        let direction = match self.orientation {
+            Orientation::Local => {
+                normal_frame(&editable.form, state.domain, world).map(|axes| axes[2])
+            }
+            Orientation::Global => None,
+        };
+        let view = View::new(&self.camera, size);
+        let grab = extrude_point(&view, origin, direction, pixel).unwrap_or(origin);
+        self.gesture = Gesture::Extrude {
+            origin,
+            direction,
+            grab,
+            to_mesh: world.inverse(),
+            start,
+        };
+        self.hot = None;
+        true
+    }
+
+    fn start_bevel(&mut self, document: &mut Document, size: Vec2, pixel: Vec2) -> bool {
+        let (Some(state), Some(editable)) = (document.edit_mode(), document.editable()) else {
+            return false;
+        };
+        let form = &editable.form;
+        let edges: Vec<u32> = form
+            .edges()
+            .filter(|&e| form.is_selected(mishmesh_mesh::polygon::SelectDomain::Edge, e))
+            .collect();
+        if edges.is_empty() {
+            return false;
+        }
+        let points: Vec<Vec3> = edges
+            .iter()
+            .flat_map(|&e| form.edge_points(e))
+            .map(|p| Vec3::from(form.position(p)))
+            .collect();
+        let world = scene::world_matrix(document.store(), state.node);
+        let centre = world.transform_point3(points.iter().sum::<Vec3>() / points.len() as f32);
+        let view = View::new(&self.camera, size);
+        let centre_pixel = view.project(centre).unwrap_or(pixel);
+        let on_plane = |pixel: Vec2| {
+            let ray = view.ray(pixel);
+            let t = (centre - ray.origin).dot(view.forward) / ray.direction.dot(view.forward);
+            ray.origin + ray.direction * t
+        };
+        let step = on_plane(centre_pixel + Vec2::X) - on_plane(centre_pixel);
+        let per_pixel = world.inverse().transform_vector3(step).length();
+        document.begin_interaction("Bevel");
+        self.gesture = Gesture::Bevel {
+            centre: centre_pixel,
+            initial: pixel.distance(centre_pixel),
+            per_pixel: if per_pixel.is_finite() {
+                per_pixel
+            } else {
+                0.0
+            },
+            width: 0.0,
+        };
+        self.hot = None;
+        true
+    }
+
+    fn start_inset(&mut self, document: &mut Document, size: Vec2, pixel: Vec2) -> bool {
+        let Some(state) = document.edit_mode() else {
+            return false;
+        };
+        let id = "mesh.inset";
+        let before = document.editable();
+        document.begin_interaction("Inset");
+        let _ = document.run(id, &json!({}));
+        let editable = match (before, document.editable()) {
+            (Some(before), Some(after)) if !std::sync::Arc::ptr_eq(&before, &after) => after,
+            _ => {
+                // Nothing to inset.
+                document.cancel_interaction();
+                return false;
+            }
+        };
+        let start: Vec<(u32, Vec3, Vec3)> = editable
+            .form
+            .inset_offsets()
+            .into_iter()
+            .map(|(p, offset)| (p, Vec3::from(editable.form.position(p)), offset))
+            .collect();
+        let world = scene::world_matrix(document.store(), state.node);
+        let centre = world.transform_point3(
+            start.iter().map(|&(_, at, _)| at).sum::<Vec3>() / start.len().max(1) as f32,
+        );
+        let view = View::new(&self.camera, size);
+        let centre_pixel = view.project(centre).unwrap_or(pixel);
+        // How far one pixel reaches at the centre's depth, in the mesh's space.
+        let on_plane = |pixel: Vec2| {
+            let ray = view.ray(pixel);
+            let t = (centre - ray.origin).dot(view.forward) / ray.direction.dot(view.forward);
+            ray.origin + ray.direction * t
+        };
+        let step = on_plane(centre_pixel + Vec2::X) - on_plane(centre_pixel);
+        let per_pixel = world.inverse().transform_vector3(step).length();
+        self.gesture = Gesture::Inset {
+            centre: centre_pixel,
+            initial: pixel.distance(centre_pixel),
+            per_pixel: if per_pixel.is_finite() {
+                per_pixel
+            } else {
+                0.0
+            },
+            start,
+        };
+        self.hot = None;
+        true
+    }
+
+    /// Return: confirms a modal tool in a view `size` pixels large. Returns whether there was
+    /// one.
+    pub fn confirm(&mut self, document: &mut Document, size: Vec2) -> bool {
+        if let Gesture::Knife { path, .. } = &mut self.gesture {
+            // Fewer than two points: nothing to cut, the tool just ends.
+            let path = std::mem::take(path);
+            self.gesture = Gesture::Idle;
+            let view = View::new(&self.camera, size);
+            if path.len() >= 2
+                && let Some(args) = crate::slicing::knife_args(document, &view, &path)
+            {
+                let _ = document.run("mesh.knife", &args);
+            }
+            return true;
+        }
+        if let Gesture::Bisect { start, end } = self.gesture {
+            self.gesture = Gesture::Idle;
+            let view = View::new(&self.camera, size);
+            if let Some(start) = start
+                && start.distance(end) > CLICK_SLOP
+                && let Some(args) = crate::slicing::bisect_args(document, &view, start, end)
+            {
+                let _ = document.run("mesh.bisect", &args);
+            }
+            return true;
+        }
+        match self.gesture {
+            Gesture::Inset { .. } | Gesture::Extrude { .. } | Gesture::Bevel { .. } => {
+                self.gesture = Gesture::Idle;
+                document.end_interaction();
+                true
+            }
+            // Loop cut needs an edge to cut; without one it carries on.
+            Gesture::LoopCut {
+                edge: Some(edge),
+                cuts,
+                ..
+            } => {
+                self.gesture = Gesture::Idle;
+                let _ = document.run("mesh.loop_cut", &json!({"edge": edge, "cuts": cuts}));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Wheel steps while a tool runs: loop cut's number of cuts. Returns whether a tool took them
+    /// (instead of the camera zooming).
+    pub fn wheel(&mut self, steps: f32) -> bool {
+        let Gesture::LoopCut { cuts, scroll, .. } = &mut self.gesture else {
+            return false;
+        };
+        *scroll += steps;
+        let whole = scroll.trunc();
+        *scroll -= whole;
+        *cuts = (*cuts as i64 + whole as i64).clamp(1, 100) as u32;
+        true
+    }
+
+    /// What a running tool draws instead of the gizmo: loop cut's preview, nothing for inset.
+    /// `None` when no tool runs.
+    pub fn tool_overlay(&self, document: &Document, size: Vec2) -> Option<Vec<OverlayVertex>> {
+        match &self.gesture {
+            Gesture::Knife { path, hover } => {
+                let view = View::new(&self.camera, size);
+                Some(crate::slicing::knife_overlay(document, &view, path, *hover))
+            }
+            Gesture::Bisect { start, end } => {
+                let view = View::new(&self.camera, size);
+                Some(match start {
+                    Some(start) => crate::slicing::bisect_overlay(
+                        document,
+                        &view,
+                        self.camera.target,
+                        *start,
+                        *end,
+                    ),
+                    None => Vec::new(),
+                })
+            }
+            _ => None,
+        }
+        .or_else(|| self.loop_cut_overlay(document, size))
+    }
+
+    /// Loop cut's and inset's part of [`Self::tool_overlay`].
+    fn loop_cut_overlay(&self, document: &Document, size: Vec2) -> Option<Vec<OverlayVertex>> {
+        match self.gesture {
+            Gesture::Inset { .. } | Gesture::Bevel { .. } => Some(Vec::new()),
+            Gesture::LoopCut { edge, cuts, .. } => {
+                let mut out = Vec::new();
+                let (Some(edge), Some(state), Some(editable)) =
+                    (edge, document.edit_mode(), document.editable())
+                else {
+                    return Some(out);
+                };
+                let world = scene::world_matrix(document.store(), state.node);
+                let view = View::new(&self.camera, size);
+                for [a, b] in editable.form.loop_cut_preview(edge, cuts) {
+                    let (a, b) = (world.transform_point3(a), world.transform_point3(b));
+                    let middle = (a + b) * 0.5;
+                    ribbon(
+                        &mut out,
+                        &[a, b],
+                        view.toward_viewer(middle),
+                        view.pixel_size(middle) * PREVIEW_WIDTH,
+                        PREVIEW_COLOR,
+                        |_| true,
+                    );
+                }
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn pointer_down(
+        &mut self,
+        document: &mut Document,
+        size: Vec2,
+        pixel: Vec2,
+        button: Button,
+        modifiers: Modifiers,
+    ) -> bool {
+        self.pointer = pixel;
+        self.last_pointer = pixel;
+        match (&mut self.gesture, button) {
+            (Gesture::Knife { .. } | Gesture::Bisect { .. }, Button::Right) => {
+                return self.cancel(document);
+            }
+            (Gesture::Knife { .. }, Button::Left) => {
+                let view = View::new(&self.camera, size);
+                let under = self.knife_point(document, &view, pixel);
+                let Gesture::Knife { path, hover } = &mut self.gesture else {
+                    unreachable!()
+                };
+                *hover = under;
+                // Over nothing, the click adds nothing; the tool carries on.
+                let Some(point) = under else {
+                    return false;
+                };
+                if path.last() != Some(&point) {
+                    path.push(point);
+                }
+                return true;
+            }
+            (Gesture::Bisect { start, end }, Button::Left) => {
+                *start = Some(pixel);
+                *end = pixel;
+                return true;
+            }
+            (Gesture::Knife { .. } | Gesture::Bisect { .. }, Button::Middle) => return false,
+            _ => {}
+        }
+        if let Gesture::Inset { .. }
+        | Gesture::Bevel { .. }
+        | Gesture::LoopCut { .. }
+        | Gesture::Extrude { .. } = self.gesture
+        {
+            return match button {
+                Button::Left => self.confirm(document, size),
+                Button::Right => self.cancel(document),
+                Button::Middle => false,
+            };
+        }
+        // The camera preview: its pin keeps it showing, a click on it looks through the camera.
+        if button == Button::Left
+            && let Some(preview) = &self.preview
+        {
+            let inside =
+                |(min, max): (Vec2, Vec2)| pixel.cmpge(min).all() && pixel.cmple(max).all();
+            if inside(preview.collapse) {
+                self.preview_collapsed = !self.preview_collapsed;
+                return true;
+            }
+            if inside(preview.pin) {
+                self.pinned = if self.pinned == Some(preview.node) {
+                    None
+                } else {
+                    Some(preview.node)
+                };
+                return true;
+            }
+            if inside(preview.image) || inside(preview.title) {
+                self.through = Some(preview.node);
+                return true;
+            }
+        }
+        match button {
+            Button::Left if self.nav_cube(size).contains(pixel) => {
+                self.gesture = Gesture::Cube {
+                    start: pixel,
+                    last: pixel,
+                    dragged: false,
+                };
+                false
+            }
+            Button::Left
+                if mishmesh_runtime::brush::mode(document.store())
+                    != mishmesh_runtime::brush::BrushMode::None =>
+            {
+                // On the mesh, a stroke (Ctrl inverts, Shift smooths); off it, the view orbits.
+                let view = View::new(&self.camera, size);
+                match crate::brushes::start(document, &view, pixel, modifiers.ctrl, modifiers.shift)
+                {
+                    Some(stroke) => {
+                        self.gesture = Gesture::Brush(stroke);
+                        true
+                    }
+                    None => {
+                        self.gesture = Gesture::Pending {
+                            start: pixel,
+                            shift: modifiers.shift,
+                        };
+                        false
+                    }
+                }
+            }
+            Button::Left => {
+                if let Some(node) = mishmesh_runtime::edit::value_edit(document.store()) {
+                    let view = View::new(&self.camera, size);
+                    if let Some(handle) = crate::handles::hit(document.store(), node, &view, pixel)
+                    {
+                        self.gesture = Gesture::Value { node, handle };
+                        self.value_hot = Some(handle);
+                        document.begin_interaction(
+                            if document
+                                .store()
+                                .get(Node::CAMERA, node)
+                                .is_ok_and(|c| c.is_some())
+                            {
+                                "Edit Camera"
+                            } else {
+                                "Edit Light"
+                            },
+                        );
+                        return true;
+                    }
+                }
+                if let Some(gesture) = self.grab_gizmo(document, size, pixel) {
+                    self.gesture = gesture;
+                    document.begin_interaction(match self.mode {
+                        GizmoMode::Translate => "Move",
+                        GizmoMode::Rotate => "Rotate",
+                        GizmoMode::Scale => "Scale",
+                    });
+                    return true;
+                }
+                self.gesture = Gesture::Pending {
+                    start: pixel,
+                    shift: modifiers.shift,
+                };
+                false
+            }
+            Button::Middle if modifiers.shift => {
+                self.gesture = Gesture::Pan {
+                    button,
+                    last: pixel,
+                };
+                false
+            }
+            Button::Middle => {
+                self.gesture = Gesture::Orbit {
+                    button,
+                    last: pixel,
+                };
+                false
+            }
+            Button::Right => false,
+        }
+    }
+
+    fn grab_gizmo(&self, document: &Document, size: Vec2, pixel: Vec2) -> Option<Gesture> {
+        let gizmo = self.gizmo(document, size)?;
+        let view = View::new(&self.camera, size);
+        let handle = gizmo.hit(&view, pixel)?;
+        let drag = gizmo.begin_drag(handle, &view, pixel)?;
+        if let Some(state) = document.edit_mode() {
+            let editable = document.editable()?;
+            let world = scene::world_matrix(document.store(), state.node);
+            let start = editable
+                .form
+                .selected_points()
+                .into_iter()
+                .map(|p| {
+                    let position = Vec3::from_array(editable.form.position(p));
+                    (p, world.transform_point3(position))
+                })
+                .collect();
+            return Some(Gesture::Elements {
+                drag,
+                origin: gizmo.origin,
+                to_mesh: world.inverse(),
+                start,
+            });
+        }
+        let node = *document.selection().last()?;
+        let store = document.store();
+        // From the transform as shown: an animated node starts from its pose (ADR-0016).
+        if !store.contains(node) {
+            return None;
+        }
+        let (translation, rotation, scale) = mishmesh_runtime::anim::posed_trs(store, node);
+        let start = Transform {
+            translation: Vec3::from(translation),
+            rotation: Quat::from_array(rotation),
+            scale: Vec3::from(scale),
+        };
+        let parent = store.get(Node::PARENT, node).ok().copied().flatten();
+        let parent_world = parent.map(|parent| scene::world_matrix(store, parent));
+        Some(Gesture::Gizmo {
+            drag,
+            node,
+            start,
+            to_parent: parent_world.map_or(Mat3::IDENTITY, |m| Mat3::from_mat4(m).inverse()),
+            parent_rotation: parent_world.map_or(Quat::IDENTITY, |m| {
+                m.to_scale_rotation_translation().1.normalize()
+            }),
+        })
+    }
+
+    /// The pointer left the view: hover highlights go out, unless a drag holds them. Returns
+    /// whether to redraw.
+    pub fn pointer_leave(&mut self) -> bool {
+        if !matches!(self.gesture, Gesture::Idle) {
+            return false;
+        }
+        self.hot.take().is_some() | self.cube_hot.take().is_some()
+    }
+
+    pub fn pointer_move(&mut self, document: &mut Document, size: Vec2, pixel: Vec2) -> bool {
+        // Gizmo drags follow the pointer at a tenth of its speed while Shift is held, and snap
+        // to increments while Ctrl is (finer ones with Shift too).
+        let precise = if self.modifiers.shift { 0.1 } else { 1.0 };
+        self.pointer += (pixel - self.last_pointer) * precise;
+        self.last_pointer = pixel;
+        let (pointer, modifiers) = (self.pointer, self.modifiers);
+        let refine = |drag: &GizmoDrag, view: &View, change: GizmoChange| {
+            if modifiers.ctrl {
+                drag.snap(change, view, modifiers.shift)
+            } else {
+                change
+            }
+        };
+        match &mut self.gesture {
+            Gesture::Idle
+                if mishmesh_runtime::brush::mode(document.store())
+                    != mishmesh_runtime::brush::BrushMode::None =>
+            {
+                // The brush ring follows the pointer over the mesh.
+                let view = View::new(&self.camera, size);
+                let hover = crate::brushes::hover(document, &view, pixel);
+                let changed = hover.is_some() || self.brush_hover.is_some();
+                self.brush_hover = hover;
+                changed
+            }
+            Gesture::Brush(stroke) => {
+                let view = View::new(&self.camera, size);
+                let changed = crate::brushes::drag(
+                    stroke,
+                    document,
+                    &view,
+                    pixel,
+                    self.modifiers.ctrl,
+                    self.modifiers.shift,
+                );
+                self.brush_hover = crate::brushes::hover(document, &view, pixel);
+                changed || self.brush_hover.is_some()
+            }
+            Gesture::Idle => {
+                // Hover: highlight the cube's face or the gizmo handle under the pointer.
+                let cube = self.nav_cube(size);
+                let cube_hot = cube.view_at(pixel);
+                let view = View::new(&self.camera, size);
+                let hot = if cube.contains(pixel) {
+                    None
+                } else {
+                    self.gizmo(document, size)
+                        .and_then(|gizmo| gizmo.hit(&view, pixel))
+                };
+                let value_hot = mishmesh_runtime::edit::value_edit(document.store())
+                    .filter(|_| !cube.contains(pixel))
+                    .and_then(|node| crate::handles::hit(document.store(), node, &view, pixel));
+                let changed =
+                    hot != self.hot || cube_hot != self.cube_hot || value_hot != self.value_hot;
+                self.hot = if value_hot.is_some() { None } else { hot };
+                self.cube_hot = cube_hot;
+                self.value_hot = value_hot;
+                changed
+            }
+            Gesture::Cube {
+                start,
+                last,
+                dragged,
+            } => {
+                if !*dragged && pixel.distance(*start) <= CLICK_SLOP {
+                    return false;
+                }
+                *dragged = true;
+                let delta = pixel - *last;
+                *last = pixel;
+                self.turn = None;
+                self.cube_hot = None;
+                self.leave_camera();
+                self.camera.orbit(delta.x, delta.y);
+                true
+            }
+            Gesture::Pending { start, shift } => {
+                if pixel.distance(*start) <= CLICK_SLOP {
+                    return false;
+                }
+                let last = *start;
+                self.gesture = if *shift {
+                    Gesture::Pan {
+                        button: Button::Left,
+                        last,
+                    }
+                } else {
+                    Gesture::Orbit {
+                        button: Button::Left,
+                        last,
+                    }
+                };
+                self.pointer_move(document, size, pixel)
+            }
+            Gesture::Orbit { last, .. } => {
+                let delta = pixel - *last;
+                *last = pixel;
+                self.turn = None;
+                self.leave_camera();
+                self.camera.orbit(delta.x, delta.y);
+                true
+            }
+            Gesture::Pan { last, .. } => {
+                let delta = pixel - *last;
+                *last = pixel;
+                self.leave_camera();
+                self.camera.pan(delta.x, delta.y, size.y);
+                true
+            }
+            Gesture::Value { node, handle } => {
+                let view = View::new(&self.camera, size);
+                // Off anywhere meaningful (straight down an axis), the value stays.
+                match crate::handles::drag(document.store(), *node, &view, *handle, pixel) {
+                    Some(serde_json::Value::Array(sets)) => {
+                        for args in sets {
+                            let _ = document.run("table.set", &args);
+                        }
+                    }
+                    Some(args) => {
+                        let _ = document.run("table.set", &args);
+                    }
+                    None => {}
+                }
+                true
+            }
+            Gesture::Gizmo {
+                drag,
+                node,
+                start,
+                to_parent,
+                parent_rotation,
+            } => {
+                self.hot = Some(drag.handle);
+                let view = View::new(&self.camera, size);
+                let Some(change) = drag.update(&view, pointer) else {
+                    return false;
+                };
+                let change = refine(drag, &view, change);
+                let node = pack(*node).to_string();
+                let args = match change {
+                    GizmoChange::Translate(delta) => {
+                        let translation = start.translation + *to_parent * delta;
+                        json!({"node": node, "translation": translation.to_array()})
+                    }
+                    GizmoChange::Rotate(world) => {
+                        // A world rotation R turns the node's world rotation P·q into R·P·q,
+                        // so its local rotation becomes P⁻¹·R·P·q.
+                        let rotation =
+                            (parent_rotation.inverse() * world * *parent_rotation * start.rotation)
+                                .normalize();
+                        json!({"node": node, "rotation": rotation.to_array()})
+                    }
+                    GizmoChange::Scale(factors) => {
+                        json!({"node": node, "scale": (start.scale * factors).to_array()})
+                    }
+                };
+                // A failure means the node vanished mid-drag; the next release ends the drag.
+                let _ = document.run("node.set_transform", &args);
+                true
+            }
+            Gesture::Elements {
+                drag,
+                origin,
+                to_mesh,
+                start,
+            } => {
+                self.hot = Some(drag.handle);
+                let view = View::new(&self.camera, size);
+                let Some(change) = drag.update(&view, pointer) else {
+                    return false;
+                };
+                let change = refine(drag, &view, change);
+                let origin = *origin;
+                let axes = drag.axes();
+                let moved: Vec<(u32, [f32; 3])> = start
+                    .iter()
+                    .map(|&(point, at)| {
+                        let at = match change {
+                            GizmoChange::Translate(delta) => at + delta,
+                            GizmoChange::Rotate(rotation) => origin + rotation * (at - origin),
+                            // Along the gizmo's axes, which needn't be the world's.
+                            GizmoChange::Scale(factors) => {
+                                let offset = at - origin;
+                                origin
+                                    + axes
+                                        .iter()
+                                        .zip(factors.to_array())
+                                        .map(|(&axis, f)| axis * offset.dot(axis) * f)
+                                        .sum::<Vec3>()
+                            }
+                        };
+                        (point, to_mesh.transform_point3(at).to_array())
+                    })
+                    .collect();
+                document.move_points(&moved);
+                true
+            }
+            Gesture::Extrude {
+                origin,
+                direction,
+                grab,
+                to_mesh,
+                start,
+            } => {
+                let view = View::new(&self.camera, size);
+                let Some(at) = extrude_point(&view, *origin, *direction, pointer) else {
+                    return false;
+                };
+                let mut delta = at - *grab;
+                if modifiers.ctrl {
+                    let step = 10f32.powf((view.pixel_size(*origin) * 16.0).log10().ceil())
+                        / if modifiers.shift { 10.0 } else { 1.0 };
+                    delta = (delta / step).round() * step;
+                }
+                let to_mesh = *to_mesh;
+                let moved: Vec<(u32, [f32; 3])> = start
+                    .iter()
+                    .map(|&(point, at)| (point, to_mesh.transform_point3(at + delta).to_array()))
+                    .collect();
+                document.move_points(&moved);
+                true
+            }
+            Gesture::Bevel {
+                centre,
+                initial,
+                per_pixel,
+                width,
+            } => {
+                let wanted = (pixel.distance(*centre) - *initial).max(0.0) * *per_pixel;
+                if (wanted - *width).abs() <= f32::EPSILON {
+                    return false;
+                }
+                *width = wanted;
+                // Again from the unbevelled mesh.
+                document.cancel_interaction();
+                document.begin_interaction("Bevel");
+                if wanted > 0.0 {
+                    let _ = document.run("mesh.bevel", &json!({ "width": wanted }));
+                }
+                true
+            }
+            Gesture::Inset {
+                centre,
+                initial,
+                per_pixel,
+                start,
+            } => {
+                let width = (*initial - pixel.distance(*centre)).max(0.0) * *per_pixel;
+                let moved: Vec<(u32, [f32; 3])> = start
+                    .iter()
+                    .map(|&(point, at, offset)| (point, (at + offset * width).to_array()))
+                    .collect();
+                document.move_points(&moved);
+                true
+            }
+            Gesture::Knife { .. } => {
+                let view = View::new(&self.camera, size);
+                let under = self.knife_point(document, &view, pixel);
+                let Gesture::Knife { hover, .. } = &mut self.gesture else {
+                    unreachable!()
+                };
+                std::mem::replace(hover, under) != under
+            }
+            Gesture::Bisect { start, end } => {
+                *end = pixel;
+                start.is_some()
+            }
+            Gesture::LoopCut { .. } => {
+                let under = self.edge_under(document, size, pixel);
+                let Gesture::LoopCut { edge, .. } = &mut self.gesture else {
+                    unreachable!()
+                };
+                std::mem::replace(edge, under) != under
+            }
+        }
+    }
+
+    pub fn pointer_up(&mut self, document: &mut Document, size: Vec2, button: Button) -> bool {
+        if let Gesture::Brush(_) = self.gesture {
+            if button == Button::Left {
+                self.gesture = Gesture::Idle;
+                document.end_interaction();
+                return true;
+            }
+            return false;
+        }
+        // A click off the mesh with a brush selects nothing.
+        if matches!(self.gesture, Gesture::Pending { .. })
+            && button == Button::Left
+            && mishmesh_runtime::brush::mode(document.store())
+                != mishmesh_runtime::brush::BrushMode::None
+        {
+            self.gesture = Gesture::Idle;
+            return false;
+        }
+        match self.gesture {
+            Gesture::Pending { start, shift } if button == Button::Left => {
+                self.gesture = Gesture::Idle;
+                let view = View::new(&self.camera, size);
+                if let Some(state) = document.edit_mode() {
+                    let editable = document.editable();
+                    let picked = editable.and_then(|editable| {
+                        let world = scene::world_matrix(document.store(), state.node);
+                        crate::edit::pick(
+                            document.store(),
+                            &editable.form,
+                            world,
+                            state.domain,
+                            &view,
+                            start,
+                        )
+                    });
+                    return match picked {
+                        Some(id) => document.select_elements(
+                            &[id],
+                            if shift {
+                                SelectOp::Toggle
+                            } else {
+                                SelectOp::Replace
+                            },
+                        ),
+                        None if !shift => document.select_elements(&[], SelectOp::Replace),
+                        None => false,
+                    };
+                }
+                let ray = view.ray(start);
+                // Lights and cameras draw over the scene, so a click on one picks it first.
+                let light = crate::lights::pick(
+                    &crate::lights::scene_lights(document.store()),
+                    &view,
+                    start,
+                );
+                let through = self.through;
+                let camera = || {
+                    let mut cameras = crate::cameras::scene_cameras(document.store());
+                    cameras.retain(|camera| Some(camera.node) != through);
+                    crate::cameras::pick(&cameras, &view, start)
+                };
+                match light
+                    .or_else(camera)
+                    .or_else(|| scene::pick(document.store(), &ray))
+                {
+                    Some(node) => document.select(
+                        &[node],
+                        if shift {
+                            SelectMode::Toggle
+                        } else {
+                            SelectMode::Replace
+                        },
+                    ),
+                    None if !shift => document.select(&[], SelectMode::Replace),
+                    None => return false,
+                }
+                true
+            }
+            Gesture::Gizmo { .. } | Gesture::Elements { .. } if button == Button::Left => {
+                self.gesture = Gesture::Idle;
+                document.end_interaction();
+                true
+            }
+            Gesture::Value { .. } if button == Button::Left => {
+                self.gesture = Gesture::Idle;
+                document.end_interaction();
+                true
+            }
+            Gesture::Cube { start, dragged, .. } if button == Button::Left => {
+                self.gesture = Gesture::Idle;
+                if dragged {
+                    return false;
+                }
+                match self.nav_cube(size).view_at(start) {
+                    Some(view) => {
+                        self.turn_to(view);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            // A line dragged far enough cuts; a click starts over.
+            Gesture::Bisect {
+                start: Some(start),
+                end,
+            } if button == Button::Left => {
+                if start.distance(end) > CLICK_SLOP {
+                    return self.confirm(document, size);
+                }
+                self.gesture = Gesture::Bisect { start: None, end };
+                false
+            }
+            Gesture::Orbit { button: held, .. } | Gesture::Pan { button: held, .. }
+                if held == button =>
+            {
+                self.gesture = Gesture::Idle;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Esc: abandons a gizmo drag or a modal tool, putting everything back.
+    pub fn cancel(&mut self, document: &mut Document) -> bool {
+        match self.gesture {
+            Gesture::Gizmo { .. }
+            | Gesture::Value { .. }
+            | Gesture::Elements { .. }
+            | Gesture::Inset { .. }
+            | Gesture::Bevel { .. }
+            | Gesture::Brush(_)
+            | Gesture::Extrude { .. } => {
+                document.cancel_interaction();
+                self.gesture = Gesture::Idle;
+                true
+            }
+            // Nothing changed yet.
+            Gesture::LoopCut { .. } | Gesture::Knife { .. } | Gesture::Bisect { .. } => {
+                self.gesture = Gesture::Idle;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Where the extrude tool puts the pointer: on the line through `origin` along `direction`,
+/// or else on the plane through it facing the view.
+fn extrude_point(view: &View, origin: Vec3, direction: Option<Vec3>, pixel: Vec2) -> Option<Vec3> {
+    match direction {
+        Some(direction) => view.ray(pixel).closest_on_line(origin, direction),
+        None => {
+            let ray = view.ray(pixel);
+            let t = ray.plane(origin, view.toward_viewer(origin))?;
+            Some(ray.at(t))
+        }
+    }
+}
+
+/// Edit mode's Local axes, in world space: Z along the selection's average face normal, X along
+/// one of its edges (or any direction across the normal), Y completing them. `None` where the
+/// selection has no faces around it, or they cancel out.
+pub(crate) fn normal_frame(
+    form: &mishmesh_mesh::polygon::PolygonMesh,
+    domain: mishmesh_mesh::polygon::SelectDomain,
+    world: Mat4,
+) -> Option<[Vec3; 3]> {
+    use mishmesh_mesh::polygon::SelectDomain;
+    let mut faces: Vec<u32> = match domain {
+        SelectDomain::Face => form
+            .faces()
+            .filter(|&f| form.is_selected(SelectDomain::Face, f))
+            .collect(),
+        SelectDomain::Edge => form
+            .edges()
+            .filter(|&e| form.is_selected(SelectDomain::Edge, e))
+            .flat_map(|e| form.edge_corners(e).collect::<Vec<_>>())
+            .map(|c| form.corner_face(c))
+            .collect(),
+        SelectDomain::Point => form
+            .points()
+            .filter(|&p| form.is_selected(SelectDomain::Point, p))
+            .flat_map(|p| form.point_corners(p))
+            .map(|c| form.corner_face(c))
+            .collect(),
+    };
+    faces.sort_unstable();
+    faces.dedup();
+    let normal: Vec3 = faces.iter().map(|&f| form.face_normal(f)).sum();
+    let linear = Mat3::from_mat4(world);
+    let n = (linear.inverse().transpose() * normal).normalize_or_zero();
+    if n == Vec3::ZERO {
+        return None;
+    }
+    // An edge for the X axis: the first selected edge, else the first face's first edge.
+    let edge = match domain {
+        SelectDomain::Edge => form
+            .edges()
+            .find(|&e| form.is_selected(SelectDomain::Edge, e)),
+        _ => faces
+            .first()
+            .and_then(|&f| form.face_corners(f).next())
+            .map(|c| form.corner_edge(c)),
+    };
+    let along = edge.map_or(Vec3::ZERO, |e| {
+        let [a, b] = form.edge_points(e);
+        linear * (Vec3::from(form.position(b)) - Vec3::from(form.position(a)))
+    });
+    let mut x = (along - n * along.dot(n)).normalize_or_zero();
+    if x == Vec3::ZERO {
+        x = if n.y.abs() < 0.9 {
+            Vec3::Y.cross(n)
+        } else {
+            Vec3::X.cross(n)
+        }
+        .normalize();
+    }
+    Some([x, n.cross(x), n])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mishmesh_document::{Mesh, Primitive, Scene, SceneRoot};
+    use mishmesh_mesh::primitive::{AttributeData, ElementKind, Encoding, Values};
+    use mishmesh_store::OrderKey;
+    use std::sync::Arc;
+
+    const SIZE: Vec2 = Vec2::new(800.0, 600.0);
+    const NONE: Modifiers = Modifiers {
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+
+    /// A document with one 2 × 2 quad facing +Z at the origin, seen from +Z.
+    fn setup() -> (Document, Controller, Handle<Node>) {
+        let mut document = Document::new();
+        document.run("node.add", &json!({"name": "Quad"})).unwrap();
+        let node = *document.selection().last().unwrap();
+        document.select(&[], SelectMode::Replace);
+        // Give it a mesh through the store, as an import would.
+        let quad = AttributeData {
+            encoding: Encoding {
+                kind: ElementKind::Vec3,
+                ..Default::default()
+            },
+            values: Values::F32(vec![
+                -1., -1., 0., 1., -1., 0., 1., 1., 0., -1., -1., 0., 1., 1., 0., -1., 1., 0.,
+            ]),
+        };
+        document.with_transaction("Add mesh", |tx| {
+            let mesh = tx.insert_row(Mesh::default());
+            tx.insert_row(Primitive {
+                mesh: Some(mesh),
+                order: OrderKey::first(),
+                attributes: Arc::new(vec![("POSITION".into(), Arc::new(quad))]),
+                ..Default::default()
+            });
+            tx.set(Node::MESH, node, Some(mesh)).unwrap();
+        });
+        assert!(
+            document.store().rows::<Scene>().count() == 1
+                && document.store().rows::<SceneRoot>().count() == 1
+        );
+        let controller = Controller {
+            camera: OrbitCamera {
+                yaw: 0.0,
+                pitch: 0.0,
+                distance: 10.0,
+                ..OrbitCamera::default()
+            },
+            ..Controller::default()
+        };
+        (document, controller, node)
+    }
+
+    fn screen(controller: &Controller, point: Vec3) -> Vec2 {
+        View::new(&controller.camera, SIZE).project(point).unwrap()
+    }
+
+    fn click(
+        document: &mut Document,
+        controller: &mut Controller,
+        pixel: Vec2,
+        modifiers: Modifiers,
+    ) {
+        controller.pointer_down(document, SIZE, pixel, Button::Left, modifiers);
+        controller.pointer_up(document, SIZE, Button::Left);
+    }
+
+    #[test]
+    fn clicks_select_and_clear() {
+        let (mut document, mut controller, node) = setup();
+        let on_quad = screen(&controller, Vec3::new(0.5, 0.5, 0.0));
+        click(&mut document, &mut controller, on_quad, NONE);
+        assert_eq!(document.selection(), [node]);
+        let empty = screen(&controller, Vec3::new(3.0, 0.0, 0.0));
+        click(&mut document, &mut controller, empty, NONE);
+        assert!(document.selection().is_empty());
+        let shift = Modifiers {
+            shift: true,
+            ..NONE
+        };
+        click(&mut document, &mut controller, on_quad, shift);
+        assert_eq!(document.selection(), [node]);
+        // With the quad selected, its gizmo covers (0.5, 0.5): a click there grabs the gizmo
+        // (and, without moving, changes nothing) instead of toggling the selection.
+        click(&mut document, &mut controller, on_quad, shift);
+        assert_eq!(document.selection(), [node]);
+        assert_eq!(
+            document.undo_label(),
+            Some("Add mesh"),
+            "an unmoved handle press leaves no undo step"
+        );
+        // Away from the gizmo, shift-click toggles.
+        let clear_of_gizmo = screen(&controller, Vec3::new(-0.7, -0.7, 0.0));
+        click(&mut document, &mut controller, clear_of_gizmo, shift);
+        assert!(document.selection().is_empty(), "shift-click toggles");
+    }
+
+    #[test]
+    fn clicking_a_light_selects_it_over_the_mesh_behind() {
+        let (mut document, mut controller, quad) = setup();
+        // A point light in front of the quad, over its upper right.
+        document.set_placement([0.5, 0.5, 1.0]);
+        document
+            .run("light.add_point", &serde_json::json!({}))
+            .unwrap();
+        let light = *document.selection().last().unwrap();
+        let empty = screen(&controller, Vec3::new(3.0, 0.0, 0.0));
+        click(&mut document, &mut controller, empty, NONE);
+        assert!(document.selection().is_empty());
+
+        let on_light = screen(&controller, Vec3::new(0.5, 0.5, 1.0));
+        click(&mut document, &mut controller, on_light, NONE);
+        assert_eq!(
+            document.selection(),
+            [light],
+            "the light, not the quad behind it"
+        );
+        // Its drawing turns the active selection colour.
+        let mut overlay = Vec::new();
+        crate::lights::overlay(
+            &crate::lights::scene_lights(document.store()),
+            &View::new(&controller.camera, SIZE),
+            &document.selection(),
+            &mut overlay,
+        );
+        assert!(!overlay.is_empty());
+        assert!(overlay.iter().all(|v| v.color == [1.0, 0.75, 0.2, 1.0]));
+
+        let on_quad = screen(&controller, Vec3::new(-0.5, -0.5, 0.0));
+        click(&mut document, &mut controller, on_quad, NONE);
+        assert_eq!(
+            document.selection(),
+            [quad],
+            "away from the light, the quad"
+        );
+    }
+
+    #[test]
+    fn dragging_empty_space_or_the_object_orbits() {
+        let (mut document, mut controller, node) = setup();
+        let on_quad = screen(&controller, Vec3::new(0.5, 0.5, 0.0));
+        let yaw = controller.camera.yaw;
+        controller.pointer_down(&mut document, SIZE, on_quad, Button::Left, NONE);
+        assert!(
+            !controller.pointer_move(&mut document, SIZE, on_quad + Vec2::new(2.0, 0.0)),
+            "within the click slop"
+        );
+        assert!(controller.pointer_move(&mut document, SIZE, on_quad + Vec2::new(40.0, 0.0)));
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert_ne!(controller.camera.yaw, yaw);
+        assert!(document.selection().is_empty(), "a drag isn't a click");
+        assert!(document.store().contains(node));
+    }
+
+    #[test]
+    fn dragging_a_gizmo_handle_moves_the_node_not_the_camera() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        let camera = controller.camera;
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        let handle = screen(&controller, Vec3::X * gizmo.size * 0.9);
+        assert!(
+            controller.pointer_move(&mut document, SIZE, handle),
+            "hovering highlights"
+        );
+        assert_eq!(controller.hot, Some(GizmoHandle::Axis(0)));
+        controller.pointer_down(&mut document, SIZE, handle, Button::Left, NONE);
+        for step in 1..=4 {
+            let to = screen(
+                &controller,
+                Vec3::X * (gizmo.size * 0.9 + step as f32 * 0.5),
+            );
+            controller.pointer_move(&mut document, SIZE, to);
+        }
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert_eq!(controller.camera, camera, "the camera didn't move");
+        let translation = *document.store().get(Node::TRANSLATION, node).unwrap();
+        assert!(
+            (translation[0] - 2.0).abs() < 1e-3 && translation[1].abs() < 1e-4,
+            "{translation:?}"
+        );
+        assert_eq!(document.undo_label(), Some("Move"));
+        document.undo();
+        assert_eq!(
+            *document.store().get(Node::TRANSLATION, node).unwrap(),
+            [0.0; 3],
+            "one undo step"
+        );
+    }
+
+    #[test]
+    fn edit_mode_clicks_select_elements_and_the_gizmo_moves_them() {
+        use mishmesh_mesh::polygon::SelectDomain;
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        document.run("mesh.edit", &json!({})).unwrap();
+        fn form(document: &Document) -> mishmesh_mesh::polygon::PolygonMesh {
+            document.editable().unwrap().form.clone()
+        }
+        let point_at = |form: &mishmesh_mesh::polygon::PolygonMesh, p: [f32; 3]| {
+            form.points().find(|&q| form.position(q) == p).unwrap()
+        };
+
+        // Points: click a corner.
+        let corner = screen(&controller, Vec3::new(1.0, 1.0, 0.0));
+        click(&mut document, &mut controller, corner, NONE);
+        let f = form(&document);
+        assert_eq!(f.selected_points(), [point_at(&f, [1.0, 1.0, 0.0])]);
+
+        // Edges: click the middle of the right edge.
+        document.run("mesh.select_edges", &json!({})).unwrap();
+        let at = screen(&controller, Vec3::new(1.0, 0.0, 0.0));
+        click(&mut document, &mut controller, at, NONE);
+        let f = form(&document);
+        assert_eq!(f.selected_points().len(), 2);
+        assert_eq!(
+            f.edges()
+                .filter(|&e| f.is_selected(SelectDomain::Edge, e))
+                .count(),
+            1
+        );
+
+        // Faces: click inside the quad, away from the gizmo.
+        document.run("mesh.select_faces", &json!({})).unwrap();
+        let at = screen(&controller, Vec3::new(-0.5, -0.5, 0.0));
+        click(&mut document, &mut controller, at, NONE);
+        assert_eq!(form(&document).selected_points().len(), 4);
+
+        // Back to one point, then drag the gizmo's X axis: only that point moves.
+        document.run("mesh.select_points", &json!({})).unwrap();
+        click(&mut document, &mut controller, corner, NONE);
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        assert!((gizmo.origin - Vec3::new(1.0, 1.0, 0.0)).length() < 1e-5);
+        let handle = screen(&controller, gizmo.origin + Vec3::X * gizmo.size * 0.9);
+        controller.pointer_down(&mut document, SIZE, handle, Button::Left, NONE);
+        let to = screen(
+            &controller,
+            gizmo.origin + Vec3::X * (gizmo.size * 0.9 + 0.5),
+        );
+        controller.pointer_move(&mut document, SIZE, to);
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        let f = form(&document);
+        let moved = f.selected_points()[0];
+        let [x, y, z] = f.position(moved);
+        assert!(
+            (x - 1.5).abs() < 1e-3 && (y - 1.0).abs() < 1e-4 && z.abs() < 1e-4,
+            "{x} {y} {z}"
+        );
+        assert!(
+            f.points()
+                .filter(|&p| p != moved)
+                .all(|p| f.position(p)[0].abs() <= 1.0)
+        );
+        assert_eq!(document.undo_label(), Some("Move"));
+        document.undo();
+        assert_eq!(form(&document).position(moved), [1.0, 1.0, 0.0]);
+
+        // Empty space clears the selection.
+        click(&mut document, &mut controller, Vec2::new(5.0, 5.0), NONE);
+        assert!(!form(&document).has_selection());
+    }
+
+    #[test]
+    fn the_inset_tool_follows_the_pointer_and_confirms_or_cancels() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        document.run("mesh.edit", &json!({})).unwrap();
+        let start = screen(&controller, Vec3::new(3.0, 0.0, 0.0));
+        // Nothing selected: not a tool start, so the caller runs the command (which does nothing).
+        assert!(!controller.start_tool(&mut document, SIZE, start, "mesh.inset"));
+        assert!(!controller.start_tool(&mut document, SIZE, start, "mesh.extrude"));
+        assert_eq!(document.undo_label(), Some("Edit Mode"));
+
+        document.run("mesh.select_faces", &json!({})).unwrap();
+        document.run("mesh.select_all", &json!({})).unwrap();
+        let inner = |document: &Document| {
+            let form = document.editable().unwrap().form.clone();
+            let mut points: Vec<[f32; 3]> = form
+                .selected_points()
+                .iter()
+                .map(|&p| form.position(p))
+                .collect();
+            points.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            points
+        };
+        for confirm in [false, true] {
+            assert!(controller.start_tool(&mut document, SIZE, start, "mesh.inset"));
+            assert!(!controller.set_mode(GizmoMode::Rotate), "not mid-tool");
+            // Half a unit closer to the centre: a border half a unit wide.
+            let closer = screen(&controller, Vec3::new(2.5, 0.0, 0.0));
+            controller.pointer_move(&mut document, SIZE, closer);
+            for [x, y, _] in inner(&document) {
+                assert!((x.abs() - 0.5).abs() < 1e-3 && (y.abs() - 0.5).abs() < 1e-3);
+            }
+            // Further away than the start: no border, not a negative one.
+            controller.pointer_move(&mut document, SIZE, Vec2::ZERO);
+            assert!(inner(&document).iter().all(|p| p[0].abs() == 1.0));
+            controller.pointer_move(&mut document, SIZE, closer);
+            if confirm {
+                assert!(controller.pointer_down(&mut document, SIZE, closer, Button::Left, NONE));
+                controller.pointer_up(&mut document, SIZE, Button::Left);
+            } else {
+                assert!(controller.pointer_down(&mut document, SIZE, closer, Button::Right, NONE));
+            }
+        }
+        // The cancelled one left nothing behind; the confirmed one is a single undo step.
+        assert_eq!(document.undo_label(), Some("Inset"));
+        assert_eq!(document.editable().unwrap().form.face_count(), 5);
+        document.undo();
+        assert_eq!(document.editable().unwrap().form.face_count(), 1);
+        assert_eq!(document.undo_label(), Some("Select All"));
+    }
+
+    #[test]
+    fn the_loop_cut_tool_previews_counts_and_cuts() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        document.run("mesh.edit", &json!({})).unwrap();
+        assert!(!controller.wheel(1.0), "no tool: the wheel zooms");
+        let right_edge = screen(&controller, Vec3::new(1.0, 0.0, 0.0));
+        let empty = Vec2::new(5.0, 5.0);
+
+        // Esc leaves nothing behind.
+        assert!(controller.start_tool(&mut document, SIZE, right_edge, "mesh.loop_cut"));
+        assert!(controller.tool_overlay(&document, SIZE).is_some());
+        assert!(controller.cancel(&mut document));
+        assert!(controller.tool_overlay(&document, SIZE).is_none());
+        assert_eq!(document.undo_label(), Some("Edit Mode"));
+
+        assert!(controller.start_tool(&mut document, SIZE, empty, "mesh.loop_cut"));
+        let triangles = |controller: &Controller, document: &Document| {
+            controller.tool_overlay(document, SIZE).unwrap().len() / 6
+        };
+        assert_eq!(
+            triangles(&controller, &document),
+            0,
+            "no edge under the pointer"
+        );
+        // A click over nothing doesn't end the tool.
+        assert!(!controller.pointer_down(&mut document, SIZE, empty, Button::Left, NONE));
+        assert!(controller.pointer_move(&mut document, SIZE, right_edge));
+        assert_eq!(
+            triangles(&controller, &document),
+            1,
+            "one cut across the quad"
+        );
+        // The wheel adds cuts, a notch at a time or in trackpad fractions.
+        assert!(controller.wheel(1.0));
+        controller.wheel(0.5);
+        assert_eq!(triangles(&controller, &document), 2);
+        controller.wheel(0.5);
+        assert_eq!(triangles(&controller, &document), 3);
+        controller.wheel(-10.0);
+        assert_eq!(triangles(&controller, &document), 1, "at least one");
+        controller.wheel(1.0);
+
+        assert!(controller.pointer_down(&mut document, SIZE, right_edge, Button::Left, NONE));
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert_eq!(document.undo_label(), Some("Loop Cut"));
+        let form = document.editable().unwrap().form.clone();
+        assert_eq!((form.point_count(), form.face_count()), (8, 3));
+        // Cut across the right and left edges, so the new points sit at x = ±1.
+        let mut ys: Vec<f32> = form
+            .selected_points()
+            .iter()
+            .map(|&p| {
+                assert_eq!(form.position(p)[0].abs(), 1.0);
+                form.position(p)[1]
+            })
+            .collect();
+        ys.sort_by(f32::total_cmp);
+        ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        assert_eq!(ys.len(), 2);
+        assert!(controller.tool_overlay(&document, SIZE).is_none(), "done");
+    }
+
+    #[test]
+    fn the_knife_clicks_a_path_and_cuts_on_return() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        document.run("mesh.edit", &json!({})).unwrap();
+        let left = screen(&controller, Vec3::new(-1.0, 0.2, 0.0));
+        let right = screen(&controller, Vec3::new(1.0, -0.2, 0.0));
+        let empty = Vec2::new(5.0, 5.0);
+        let triangles = |controller: &Controller, document: &Document| {
+            controller.tool_overlay(document, SIZE).unwrap().len() / 3
+        };
+
+        // Esc, or a right click, leaves nothing behind.
+        assert!(controller.start_tool(&mut document, SIZE, left, "mesh.knife"));
+        assert!(controller.tool_overlay(&document, SIZE).is_some());
+        assert!(controller.cancel(&mut document));
+        assert!(controller.tool_overlay(&document, SIZE).is_none());
+        assert!(controller.start_tool(&mut document, SIZE, left, "mesh.knife"));
+        assert!(controller.pointer_down(&mut document, SIZE, left, Button::Left, NONE));
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert!(controller.pointer_down(&mut document, SIZE, left, Button::Right, NONE));
+        assert!(controller.tool_overlay(&document, SIZE).is_none());
+        assert_eq!(document.undo_label(), Some("Edit Mode"));
+
+        // Return with a single point ends the tool without cutting.
+        assert!(controller.start_tool(&mut document, SIZE, left, "mesh.knife"));
+        controller.pointer_down(&mut document, SIZE, left, Button::Left, NONE);
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert!(controller.confirm(&mut document, SIZE));
+        assert!(controller.tool_overlay(&document, SIZE).is_none());
+        assert_eq!(document.undo_label(), Some("Edit Mode"));
+
+        assert!(controller.start_tool(&mut document, SIZE, empty, "mesh.knife"));
+        assert_eq!(
+            triangles(&controller, &document),
+            0,
+            "nothing under the pointer"
+        );
+        // A click over nothing adds nothing and doesn't end the tool.
+        assert!(!controller.pointer_down(&mut document, SIZE, empty, Button::Left, NONE));
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        // The first point snaps to the left edge and shows its marker.
+        assert!(controller.pointer_move(&mut document, SIZE, left));
+        assert_eq!(triangles(&controller, &document), 8, "a marker: four sides");
+        assert!(controller.pointer_down(&mut document, SIZE, left, Button::Left, NONE));
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        // On to the right edge, the cut across the quad previews.
+        assert!(controller.pointer_move(&mut document, SIZE, right));
+        assert_eq!(triangles(&controller, &document), 2 * 8 + 2);
+        assert!(controller.pointer_down(&mut document, SIZE, right, Button::Left, NONE));
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert!(controller.confirm(&mut document, SIZE));
+        assert_eq!(document.undo_label(), Some("Knife"));
+        assert!(controller.tool_overlay(&document, SIZE).is_none(), "done");
+        let form = document.editable().unwrap().form.clone();
+        form.validate().unwrap();
+        assert_eq!((form.point_count(), form.face_count()), (6, 2));
+        // The new points sit where the clicks met the edges.
+        let mut ys: Vec<f32> = form
+            .selected_points()
+            .iter()
+            .map(|&p| form.position(p)[1])
+            .collect();
+        ys.sort_by(f32::total_cmp);
+        assert!(
+            (ys[0] + 0.2).abs() < 0.02 && (ys[1] - 0.2).abs() < 0.02,
+            "{ys:?}"
+        );
+
+        // Ctrl snaps to edges' middles, and a corner snaps to its point.
+        document.undo();
+        controller.modifiers.ctrl = true;
+        assert!(controller.start_tool(&mut document, SIZE, left, "mesh.knife"));
+        let corner = screen(&controller, Vec3::new(1.0, 1.0, 0.0));
+        for pixel in [left, corner] {
+            controller.pointer_down(&mut document, SIZE, pixel, Button::Left, NONE);
+            controller.pointer_up(&mut document, SIZE, Button::Left);
+        }
+        controller.modifiers.ctrl = false;
+        assert!(controller.confirm(&mut document, SIZE));
+        let form = document.editable().unwrap().form.clone();
+        assert_eq!((form.point_count(), form.face_count()), (5, 2));
+        let new = form
+            .points()
+            .find(|&p| form.position(p)[0] == -1.0 && form.position(p)[1].abs() < 1e-6);
+        assert!(new.is_some(), "the left edge's middle");
+    }
+
+    #[test]
+    fn bisect_cuts_the_selection_along_a_dragged_line() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        document.run("mesh.edit", &json!({})).unwrap();
+        document.run("mesh.select_all", &json!({})).unwrap();
+        let top = screen(&controller, Vec3::new(0.3, 2.0, 0.0));
+        let bottom = screen(&controller, Vec3::new(0.3, -2.0, 0.0));
+
+        assert!(controller.start_tool(&mut document, SIZE, top, "mesh.bisect"));
+        assert_eq!(controller.tool_overlay(&document, SIZE).unwrap().len(), 0);
+        // A click without a drag cuts nothing; the tool waits for a line.
+        assert!(controller.pointer_down(&mut document, SIZE, top, Button::Left, NONE));
+        assert!(!controller.pointer_up(&mut document, SIZE, Button::Left));
+        assert!(controller.tool_overlay(&document, SIZE).is_some());
+
+        assert!(controller.pointer_down(&mut document, SIZE, top, Button::Left, NONE));
+        assert!(controller.pointer_move(&mut document, SIZE, bottom));
+        // The line, and the cut across the quad.
+        assert_eq!(controller.tool_overlay(&document, SIZE).unwrap().len(), 12);
+        assert!(controller.pointer_up(&mut document, SIZE, Button::Left));
+        assert_eq!(document.undo_label(), Some("Bisect"));
+        assert!(controller.tool_overlay(&document, SIZE).is_none(), "done");
+        let form = document.editable().unwrap().form.clone();
+        form.validate().unwrap();
+        assert_eq!((form.point_count(), form.face_count()), (6, 2));
+        for p in form.selected_points() {
+            assert!((form.position(p)[0] - 0.3).abs() < 1e-4);
+        }
+
+        // Esc mid-drag cuts nothing.
+        assert!(controller.start_tool(&mut document, SIZE, top, "mesh.bisect"));
+        controller.pointer_down(&mut document, SIZE, top, Button::Left, NONE);
+        controller.pointer_move(&mut document, SIZE, bottom);
+        assert!(controller.cancel(&mut document));
+        assert_eq!(document.undo_label(), Some("Bisect"));
+        assert_eq!(document.editable().unwrap().form.face_count(), 2);
+    }
+
+    #[test]
+    fn escape_cancels_a_gizmo_drag() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        let center = screen(&controller, Vec3::ZERO);
+        controller.pointer_down(&mut document, SIZE, center, Button::Left, NONE);
+        controller.pointer_move(
+            &mut document,
+            SIZE,
+            screen(&controller, Vec3::new(1.0, 1.0, 0.0)),
+        );
+        assert_ne!(
+            *document.store().get(Node::TRANSLATION, node).unwrap(),
+            [0.0; 3]
+        );
+        assert!(controller.cancel(&mut document));
+        assert_eq!(
+            *document.store().get(Node::TRANSLATION, node).unwrap(),
+            [0.0; 3]
+        );
+        assert!(!controller.cancel(&mut document));
+    }
+
+    #[test]
+    fn gizmo_drags_respect_the_parent_transform() {
+        let (mut document, mut controller, child) = setup();
+        // Parent the quad under a node scaled 2× and moved +5 in X.
+        document.select(&[], SelectMode::Replace);
+        document
+            .run("node.add", &json!({"name": "Parent"}))
+            .unwrap();
+        let parent = *document.selection().last().unwrap();
+        document
+            .run("node.set_transform", &json!({"node": pack(parent).to_string(), "translation": [5, 0, 0], "scale": [2, 2, 2]}))
+            .unwrap();
+        document.with_transaction("Reparent", |tx| {
+            tx.set(Node::PARENT, child, Some(parent)).unwrap();
+        });
+        document.select(&[child], SelectMode::Replace);
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        assert!(
+            gizmo.origin.distance(Vec3::new(5.0, 0.0, 0.0)) < 1e-4,
+            "gizmo at the world origin"
+        );
+        let handle = screen(&controller, gizmo.origin + Vec3::X * gizmo.size * 0.9);
+        controller.pointer_down(&mut document, SIZE, handle, Button::Left, NONE);
+        let to = screen(
+            &controller,
+            gizmo.origin + Vec3::X * (gizmo.size * 0.9 + 2.0),
+        );
+        controller.pointer_move(&mut document, SIZE, to);
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        // 2 world units under a 2× parent are 1 local unit.
+        let translation = *document.store().get(Node::TRANSLATION, child).unwrap();
+        assert!((translation[0] - 1.0).abs() < 1e-3, "{translation:?}");
+    }
+
+    #[test]
+    fn rotate_drags_turn_the_node_in_world_space() {
+        let (mut document, mut controller, child) = setup();
+        // Parent the quad under a node turned 90° about Y.
+        document.select(&[], SelectMode::Replace);
+        document
+            .run("node.add", &json!({"name": "Parent"}))
+            .unwrap();
+        let parent = *document.selection().last().unwrap();
+        document
+            .run(
+                "node.set_transform",
+                &json!({"node": pack(parent).to_string(), "rotation_euler": [0, 90, 0]}),
+            )
+            .unwrap();
+        document.with_transaction("Reparent", |tx| {
+            tx.set(Node::PARENT, child, Some(parent)).unwrap();
+        });
+        document.select(&[child], SelectMode::Replace);
+        assert!(controller.set_mode(GizmoMode::Rotate));
+
+        // A quarter turn counter-clockwise on the Z ring, which faces the camera.
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        let radius = gizmo.size * 0.8;
+        let view = View::new(&controller.camera, SIZE);
+        let at = |degrees: f32| {
+            let a = degrees.to_radians();
+            view.project(Vec3::new(a.cos(), a.sin(), 0.0) * radius)
+                .unwrap()
+        };
+        controller.pointer_down(&mut document, SIZE, at(10.0), Button::Left, NONE);
+        assert!(!controller.set_mode(GizmoMode::Scale), "not mid-drag");
+        for degrees in [40.0, 70.0, 100.0] {
+            controller.pointer_move(&mut document, SIZE, at(degrees));
+        }
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert_eq!(document.undo_label(), Some("Rotate"));
+
+        // World rotation Rz(90°)·Ry(90°) takes local +Z to world +Y.
+        let world = scene::world_matrix(document.store(), child);
+        let z = world.z_axis.truncate();
+        assert!(z.abs_diff_eq(Vec3::Y, 1e-3), "{z}");
+    }
+
+    #[test]
+    fn scale_drags_follow_the_nodes_own_axes() {
+        let (mut document, mut controller, node) = setup();
+        document
+            .run(
+                "node.set_transform",
+                &json!({"node": pack(node).to_string(), "rotation_euler": [0, 0, 90]}),
+            )
+            .unwrap();
+        document.select(&[node], SelectMode::Replace);
+        controller.set_mode(GizmoMode::Scale);
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        assert!(
+            gizmo.axes[0].abs_diff_eq(Vec3::Y, 1e-4),
+            "local X is world +Y"
+        );
+
+        let handle = screen(&controller, Vec3::Y * gizmo.size * 0.9);
+        controller.pointer_down(&mut document, SIZE, handle, Button::Left, NONE);
+        let to = screen(&controller, Vec3::Y * gizmo.size * 1.8);
+        controller.pointer_move(&mut document, SIZE, to);
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        let scale = *document.store().get(Node::SCALE, node).unwrap();
+        assert!(
+            Vec3::from(scale).abs_diff_eq(Vec3::new(2.0, 1.0, 1.0), 1e-3),
+            "{scale:?}"
+        );
+        assert_eq!(document.undo_label(), Some("Scale"));
+    }
+
+    #[test]
+    fn shift_slows_a_drag_and_ctrl_snaps_it() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        let drag = |controller: &mut Controller,
+                    document: &mut Document,
+                    modifiers: Modifiers,
+                    by: f32| {
+            controller.modifiers = modifiers;
+            let handle = screen(controller, Vec3::X * gizmo.size * 0.9);
+            controller.pointer_down(document, SIZE, handle, Button::Left, NONE);
+            let to = screen(controller, Vec3::X * (gizmo.size * 0.9 + by));
+            controller.pointer_move(document, SIZE, to);
+            controller.pointer_up(document, SIZE, Button::Left);
+            let x = document.store().get(Node::TRANSLATION, node).unwrap()[0];
+            document.undo();
+            x
+        };
+        let plain = drag(&mut controller, &mut document, NONE, 1.37);
+        assert!((plain - 1.37).abs() < 0.02, "{plain}");
+        let slow = drag(
+            &mut controller,
+            &mut document,
+            Modifiers {
+                shift: true,
+                ..NONE
+            },
+            1.37,
+        );
+        assert!((slow - 0.137).abs() < 0.01, "{slow}");
+        let snapped = drag(
+            &mut controller,
+            &mut document,
+            Modifiers { ctrl: true, ..NONE },
+            1.37,
+        );
+        let step = 10f32.powf(
+            (View::new(&controller.camera, SIZE).pixel_size(Vec3::ZERO) * 16.0)
+                .log10()
+                .ceil(),
+        );
+        assert!(
+            ((snapped / step).round() * step - snapped).abs() < 1e-4,
+            "{snapped} by {step}"
+        );
+        assert!((snapped - 1.37).abs() <= step, "{snapped}");
+    }
+
+    #[test]
+    fn local_extrude_follows_the_normal_and_cancels_whole() {
+        fn form(document: &Document) -> mishmesh_mesh::polygon::PolygonMesh {
+            document.editable().unwrap().form.clone()
+        }
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        document.run("mesh.edit", &json!({})).unwrap();
+        document.run("mesh.select_faces", &json!({})).unwrap();
+        document.run("mesh.select_all", &json!({})).unwrap();
+        // From the side, so the normal (+Z) runs across the screen.
+        controller.camera.yaw = 0.9;
+        controller.camera.pitch = 0.3;
+        controller.orientation = Orientation::Local;
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        assert!(
+            gizmo.axes[2].abs_diff_eq(Vec3::Z, 1e-5),
+            "Z along the normal: {:?}",
+            gizmo.axes
+        );
+        let faces_before = form(&document).face_count();
+        let start = screen(&controller, Vec3::ZERO);
+        assert!(controller.start_tool(&mut document, SIZE, start, "mesh.extrude"));
+        controller.pointer_move(
+            &mut document,
+            SIZE,
+            screen(&controller, Vec3::new(0.0, 0.0, 1.0)),
+        );
+        let selected = form(&document).selected_points();
+        for &p in &selected {
+            let z = form(&document).position(p)[2];
+            assert!((z - 1.0).abs() < 1e-3, "moved along the normal: {z}");
+        }
+        assert!(controller.cancel(&mut document));
+        assert_eq!(
+            form(&document).face_count(),
+            faces_before,
+            "the extrusion went too"
+        );
+    }
+}

@@ -1,0 +1,66 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "bindings/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Raised to wgpu 30's MSRV; the MSRV-aware resolver otherwise holds wgpu back.
+rust-version = "1.87"
+publish = false
+
+[workspace.dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+cxx = "1.0"
+glam = { version = "0.34", features = ["bytemuck"] }
+# PNG and JPEG only (core glTF); no rayon, so it stays WASM-friendly.
+# meshoptimizer (MIT), compiled from source, for EXT_/KHR_meshopt_compression (ADR-0017).
+meshopt = { version = "0.7", default-features = false }
+# Draco in pure Rust (MIT OR Apache-2.0), for KHR_draco_mesh_compression (ADR-0017). Pinned: it's
+# an alpha whose API may move between releases.
+draco-oxide-decoder = "=0.1.0-alpha.12"
+draco-oxide-core = "=0.1.0-alpha.12"
+# Its encoder, for Draco-compressed export (ADR-0018). It also pulls in the gltf, tobj and image
+# crates for its own file I/O, which MishMesh doesn't use.
+draco-oxide = { version = "=0.1.0-alpha.12", default-features = false }
+# Basis Universal in pure Rust (Apache-2.0), for KHR_texture_basisu (ADR-0017). Pinned: it has had
+# one release so far.
+basisu = "=0.1.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "hdr", "exr"] }
+pollster = "1.0"
+# Rigid body physics in pure Rust (Apache-2.0), for simulating KHR_physics_rigid_bodies (ADR-0029).
+rapier3d = "0.36"
+proc-macro2 = "1"
+proptest = "1"
+pyo3 = "0.30"
+quote = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# syn 3 exists; staying on 2 until the derive needs anything from it.
+syn = "2"
+# No `gles`: the GL backend stays compiled out (ADR-0007). `webgpu` only applies to wasm32 builds.
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "metal", "dx12", "vulkan", "webgpu"] }
+mishmesh-store = { path = "crates/store" }
+mishmesh-store-derive = { path = "crates/store-derive" }
+mishmesh-mesh = { path = "crates/mesh" }
+mishmesh-document = { path = "crates/document" }
+mishmesh-gltf = { path = "crates/gltf" }
+mishmesh-runtime = { path = "crates/runtime" }
+mishmesh-viewport = { path = "crates/viewport" }
+mishmesh-python = { path = "bindings/python" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+# Optimize dependencies even in debug builds: image decoding, wgpu and friends are unusably slow
+# unoptimized (a 2K texture takes seconds), while our own crates stay quick to debug.
+[profile.dev.package."*"]
+opt-level = 2
+
+# The mesh kernels too: deriving and editing a 50k-face mesh unoptimized takes a sculpt stroke's
+# every dab from milliseconds to tenths of a second.
+[profile.dev.package.mishmesh-mesh]
+opt-level = 2

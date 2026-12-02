@@ -1,0 +1,9 @@
+{
+  "name": "mishmesh-gltf-validator",
+  "private": true,
+  "description": "Runs the Khronos glTF validator for MishMesh's conformance tests.",
+  "type": "module",
+  "dependencies": {
+    "gltf-validator": "2.0.0-dev.3.10"
+  }
+}

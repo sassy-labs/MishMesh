@@ -1,0 +1,1187 @@
+use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
+use std::sync::Arc;
+
+use mishmesh_document::{
+    AlphaMode, Animation, AnimationChannel, AnimationSampler, Asset, Camera, EditableMesh,
+    Extensions, Extras, Image, Interpolation, Light, Material, MaterialVariant, Mesh, Node,
+    Primitive, Projection, Sampler, Scene, SceneRoot, Skin, SkinJoint, TargetPath, Texture,
+    TextureRef, VariantMapping,
+};
+use mishmesh_mesh::polygon::{Domain, INDEX_ENCODING};
+use mishmesh_mesh::primitive::{
+    AttributeData, Attributes, ElementKind, Encoding, SharedData, Values,
+};
+use mishmesh_store::{Handle, Read, Row, RowRef, Table};
+use serde_json::{Map, Value};
+
+use crate::compress::Compression;
+use crate::{EDITABLE_MESH, accessor, container, json};
+
+/// A `.gltf` file and the files it references, by URI: the binary buffer and any images that
+/// were external when imported. Write them next to the `.gltf`.
+#[derive(Debug)]
+pub struct GltfFiles {
+    pub json: String,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// What an export writes beyond the document itself (File → Export…, ADR-0018). The default is
+/// what Save writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ExportOptions {
+    pub compression: Compression,
+}
+
+/// Writes the document as a self-contained `.glb`; external images are embedded.
+pub fn export_glb(read: &impl Read) -> Vec<u8> {
+    export_glb_with(read, &ExportOptions::default())
+}
+
+/// [`export_glb`] with options.
+pub fn export_glb_with(read: &impl Read, options: &ExportOptions) -> Vec<u8> {
+    let (root, bin, _) = Exporter::new(read, false, options).run(None);
+    let json = serde_json::to_vec(&root).expect("glTF JSON serializes");
+    container::write_glb(&json, &bin)
+}
+
+/// Writes the document as `.gltf` JSON plus one binary buffer named `bin_uri`. Images that came
+/// from external files stay external.
+pub fn export_gltf(read: &impl Read, bin_uri: &str) -> GltfFiles {
+    export_gltf_with(read, bin_uri, &ExportOptions::default())
+}
+
+/// [`export_gltf`] with options.
+pub fn export_gltf_with(read: &impl Read, bin_uri: &str, options: &ExportOptions) -> GltfFiles {
+    let (root, bin, mut files) = Exporter::new(read, true, options).run(Some(bin_uri));
+    if !bin.is_empty() {
+        files.insert(0, (bin_uri.to_owned(), bin));
+    }
+    GltfFiles {
+        json: serde_json::to_string_pretty(&root).expect("glTF JSON serializes"),
+        files,
+    }
+}
+
+/// Writes the document as one self-contained `.gltf`, with the buffer inlined as a base64
+/// `data:` URI. Larger than `.glb`; handy for small files and tests.
+pub fn export_gltf_embedded(read: &impl Read) -> String {
+    let (mut root, bin, _) = Exporter::new(read, false, &ExportOptions::default()).run(None);
+    if let Some(buffer) = root.buffers.first_mut() {
+        buffer.uri = Some(format!(
+            "data:application/octet-stream;base64,{}",
+            container::base64_encode(&bin)
+        ));
+    }
+    serde_json::to_string_pretty(&root).expect("glTF JSON serializes")
+}
+
+/// Files referenced by URI: `(uri, bytes)`.
+type Files = Vec<(String, Vec<u8>)>;
+
+/// `asset.generator` of every exported file.
+pub const GENERATOR: &str = concat!("MishMesh ", env!("CARGO_PKG_VERSION"));
+
+const ARRAY_BUFFER: u32 = 34962;
+const ELEMENT_ARRAY_BUFFER: u32 = 34963;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Usage {
+    Vertex,
+    Index,
+    Other,
+}
+
+/// Maps row handles to glTF indices (slot order).
+fn indices<T: Table>(read: &impl Read) -> (Vec<Handle<T>>, HashMap<Handle<T>, u32>) {
+    let handles: Vec<Handle<T>> = read.rows::<T>().collect();
+    let map = handles
+        .iter()
+        .enumerate()
+        .map(|(i, &h)| (h, i as u32))
+        .collect();
+    (handles, map)
+}
+
+fn index_of<T>(map: &HashMap<Handle<T>, u32>, handle: Option<Handle<T>>) -> Option<u32>
+where
+    Handle<T>: Hash + Eq,
+{
+    handle.and_then(|handle| map.get(&handle).copied())
+}
+
+struct Exporter<'r, R: Read> {
+    read: &'r R,
+    root: json::Root,
+    bin: Vec<u8>,
+    /// Accessor index per shared data, so data shared between objects is written once.
+    accessors: HashMap<*const AttributeData, u32>,
+    /// Keep images with an external URI as separate files instead of embedding them.
+    external_images: bool,
+    files: Files,
+    /// Supported extensions (ADR-0017) the document uses, for `extensionsUsed`.
+    used: std::collections::BTreeSet<&'static str>,
+    /// Supported extensions (of `used`) a viewer must implement to read the file.
+    required: std::collections::BTreeSet<&'static str>,
+    compression: Compression,
+}
+
+impl<'r, R: Read> Exporter<'r, R> {
+    fn new(read: &'r R, external_images: bool, options: &ExportOptions) -> Self {
+        Self {
+            read,
+            root: json::Root::default(),
+            bin: Vec::new(),
+            accessors: HashMap::new(),
+            external_images,
+            files: Vec::new(),
+            used: std::collections::BTreeSet::new(),
+            required: std::collections::BTreeSet::new(),
+            compression: options.compression,
+        }
+    }
+
+    fn row<T: Row>(&self, handle: Handle<T>) -> T {
+        self.read
+            .get_row(handle)
+            .expect("rows listed by the store are live")
+    }
+
+    /// A node's `KHR_node_visibility`, `_selectability` and `_hoverability` flags, into its
+    /// extensions.
+    fn node_flags(&mut self, node: Handle<Node>, map: &mut json::Extensions) {
+        use mishmesh_document::{NodeHoverability, NodeSelectability, NodeVisibility};
+        let read = self.read;
+        macro_rules! flag {
+            ($table:ident, $column:ident, $name:expr, $key:literal) => {
+                if read.has_table::<$table>() {
+                    if let Some(value) = read
+                        .rows_by($table::NODE, node)
+                        .next()
+                        .and_then(|row| read.get($table::$column, row).ok().copied())
+                    {
+                        map.get_or_insert_with(Map::new)
+                            .insert($name.to_owned(), serde_json::json!({ $key: value }));
+                        self.used.insert($name);
+                    }
+                }
+            };
+        }
+        flag!(
+            NodeVisibility,
+            VISIBLE,
+            crate::khr::NODE_VISIBILITY,
+            "visible"
+        );
+        flag!(
+            NodeSelectability,
+            SELECTABLE,
+            crate::khr::NODE_SELECTABILITY,
+            "selectable"
+        );
+        flag!(
+            NodeHoverability,
+            HOVERABLE,
+            crate::khr::NODE_HOVERABILITY,
+            "hoverable"
+        );
+    }
+
+    /// The JSON, the binary buffer, and external files by URI.
+    fn run(mut self, bin_uri: Option<&str>) -> (json::Root, Vec<u8>, Files) {
+        let read = self.read;
+        let asset = read
+            .rows::<Asset>()
+            .next()
+            .map(|a| self.row(a))
+            .unwrap_or_default();
+        self.root.asset = json::Asset {
+            copyright: asset.copyright.clone(),
+            // This file is MishMesh's output; the imported generator stays on the Asset row.
+            generator: Some(GENERATOR.to_owned()),
+            version: "2.0".to_owned(),
+            min_version: asset.min_version.clone(),
+            extensions: json_extensions(&asset.extensions),
+            extras: json_extras(&asset.extras),
+        };
+        self.root.extensions_used = asset.extensions_used.clone();
+        self.root.extensions_required = asset.extensions_required.clone();
+        self.root.extensions = json_extensions(&asset.root_extensions);
+        self.root.extras = json_extras(&asset.root_extras);
+
+        let (samplers, sampler_index) = indices::<Sampler>(read);
+        for &handle in &samplers {
+            let s = self.row(handle);
+            self.root.samplers.push(json::Sampler {
+                mag_filter: s.mag_filter,
+                min_filter: s.min_filter,
+                wrap_s: (s.wrap_s != Sampler::REPEAT).then_some(s.wrap_s),
+                wrap_t: (s.wrap_t != Sampler::REPEAT).then_some(s.wrap_t),
+                name: s.name,
+                extensions: json_extensions(&s.extensions),
+                extras: json_extras(&s.extras),
+            });
+        }
+
+        let (images, image_index) = indices::<Image>(read);
+        for &handle in &images {
+            let image = self.row(handle);
+            let external = self.external_images && image.uri.is_some();
+            if external && !image.data.is_empty() {
+                let uri = image.uri.clone().expect("checked");
+                self.files.push((uri, image.data.to_vec()));
+            }
+            let embedded = !external && !image.data.is_empty();
+            let buffer_view = embedded.then(|| self.view(&image.data, None, None));
+            self.root.images.push(json::Image {
+                uri: if embedded { None } else { image.uri.clone() },
+                mime_type: image
+                    .mime_type
+                    .clone()
+                    .or_else(|| embedded.then(|| sniff_mime(&image.data).to_owned())),
+                buffer_view,
+                name: image.name,
+                extensions: json_extensions(&image.extensions),
+                extras: json_extras(&image.extras),
+            });
+        }
+
+        let (textures, texture_index) = indices::<Texture>(read);
+        for &handle in &textures {
+            let t = self.row(handle);
+            let mut extensions = json_extensions(&t.extensions);
+            // EXT_texture_webp: required when there's no fallback image.
+            let webp = read
+                .has_table::<mishmesh_document::TextureWebp>()
+                .then(|| {
+                    read.rows_by(mishmesh_document::TextureWebp::TEXTURE, handle)
+                        .next()
+                })
+                .flatten()
+                .and_then(|row| {
+                    read.get(mishmesh_document::TextureWebp::SOURCE, row)
+                        .ok()
+                        .copied()
+                })
+                .flatten();
+            if let Some(webp) = index_of(&image_index, webp) {
+                extensions.get_or_insert_with(Map::new).insert(
+                    crate::khr::WEBP.to_owned(),
+                    serde_json::json!({ "source": webp }),
+                );
+                self.used.insert(crate::khr::WEBP);
+                if t.source.is_none() {
+                    self.required.insert(crate::khr::WEBP);
+                }
+            }
+            self.root.textures.push(json::Texture {
+                sampler: index_of(&sampler_index, t.sampler),
+                source: index_of(&image_index, t.source),
+                name: t.name,
+                extensions,
+                extras: json_extras(&t.extras),
+            });
+        }
+
+        let (materials, material_index) = indices::<Material>(read);
+        for &handle in &materials {
+            let m = self.row(handle);
+            let mut json = material(&m, &texture_index, &mut self.used);
+            let (strength, unlit) = mishmesh_document::material_extensions(read, handle);
+            let has_strength = read
+                .rows_by(
+                    mishmesh_document::MaterialEmissiveStrength::MATERIAL,
+                    handle,
+                )
+                .next()
+                .is_some();
+            if has_strength {
+                json.extensions.get_or_insert_with(Map::new).insert(
+                    crate::khr::EMISSIVE_STRENGTH.to_owned(),
+                    serde_json::json!({ "emissiveStrength": strength }),
+                );
+                self.used.insert(crate::khr::EMISSIVE_STRENGTH);
+            }
+            if unlit {
+                json.extensions
+                    .get_or_insert_with(Map::new)
+                    .insert(crate::khr::UNLIT.to_owned(), serde_json::json!({}));
+                self.used.insert(crate::khr::UNLIT);
+            }
+            let used = &mut self.used;
+            let written = crate::materials::export(read, handle, &mut json.extensions, &mut |t| {
+                texture_info(t, &texture_index, used)
+            });
+            self.used.extend(written);
+            self.root.materials.push(json);
+        }
+
+        let (cameras, camera_index) = indices::<Camera>(read);
+        for &handle in &cameras {
+            let c = self.row(handle);
+            let (kind, perspective, orthographic) = match c.projection {
+                Projection::Perspective {
+                    aspect_ratio,
+                    yfov,
+                    zfar,
+                    znear,
+                } => (
+                    "perspective",
+                    Some(json::Perspective {
+                        aspect_ratio,
+                        yfov,
+                        zfar,
+                        znear,
+                    }),
+                    None,
+                ),
+                Projection::Orthographic {
+                    xmag,
+                    ymag,
+                    zfar,
+                    znear,
+                } => (
+                    "orthographic",
+                    None,
+                    Some(json::Orthographic {
+                        xmag,
+                        ymag,
+                        zfar,
+                        znear,
+                    }),
+                ),
+            };
+            self.root.cameras.push(json::Camera {
+                orthographic,
+                perspective,
+                kind: kind.to_owned(),
+                name: c.name,
+                extensions: json_extensions(&c.extensions),
+                extras: json_extras(&c.extras),
+            });
+        }
+
+        // glTF meshes need at least one primitive. A mesh can lose all of them in the editor
+        // (deleting every face); it's left out, and nodes using it export without a mesh.
+        let meshes: Vec<Handle<Mesh>> = read
+            .rows::<Mesh>()
+            .filter(|&m| {
+                !read
+                    .rows_by_ordered(Primitive::MESH, m, Primitive::ORDER)
+                    .is_empty()
+            })
+            .collect();
+        let mesh_index: HashMap<Handle<Mesh>, u32> = meshes
+            .iter()
+            .enumerate()
+            .map(|(i, &h)| (h, i as u32))
+            .collect();
+        // KHR_materials_variants: the variants at the root, each primitive's mappings on it.
+        let (variants, variant_index) = if read.has_table::<MaterialVariant>() {
+            indices::<MaterialVariant>(read)
+        } else {
+            (Vec::new(), HashMap::new())
+        };
+        if !variants.is_empty() {
+            let json: Vec<Value> = variants
+                .iter()
+                .map(|&v| {
+                    let variant = self.row(v);
+                    let mut map = Map::new();
+                    if let Some(name) = variant.name {
+                        map.insert("name".into(), Value::from(name));
+                    }
+                    if let Some(extras) = variant.extras {
+                        map.insert("extras".into(), (*extras).clone());
+                    }
+                    if let Some(extensions) = variant.extensions {
+                        map.insert("extensions".into(), Value::Object((*extensions).clone()));
+                    }
+                    Value::Object(map)
+                })
+                .collect();
+            self.root.extensions.get_or_insert_with(Map::new).insert(
+                crate::khr::VARIANTS.to_owned(),
+                serde_json::json!({ "variants": json }),
+            );
+            self.used.insert(crate::khr::VARIANTS);
+        }
+        for &handle in &meshes {
+            let mesh = self.row(handle);
+            let mut primitives = Vec::new();
+            // The mesh's mappings by primitive, in row order.
+            let mut mappings: HashMap<u32, Vec<VariantMapping>> = HashMap::new();
+            if !variants.is_empty() {
+                for row in read.rows_by(VariantMapping::MESH, handle) {
+                    let mapping: VariantMapping = self.row(row);
+                    mappings.entry(mapping.primitive).or_default().push(mapping);
+                }
+            }
+            for (index, primitive) in read
+                .rows_by_ordered(Primitive::MESH, handle, Primitive::ORDER)
+                .into_iter()
+                .enumerate()
+            {
+                let p = self.row(primitive);
+                let mut extensions = json_extensions(&p.extensions);
+                if let Some(rows) = mappings.get(&(index as u32)) {
+                    // One mapping per material and name, listing its variants, in the order
+                    // the rows came (as import made them).
+                    let mut groups: Vec<(Option<u32>, Option<String>, Vec<u32>)> = Vec::new();
+                    for row in rows {
+                        let Some(variant) = index_of(&variant_index, row.variant) else {
+                            continue;
+                        };
+                        let material = index_of(&material_index, row.material);
+                        match groups
+                            .iter_mut()
+                            .find(|g| g.0 == material && g.1 == row.name)
+                        {
+                            Some(group) => group.2.push(variant),
+                            None => groups.push((material, row.name.clone(), vec![variant])),
+                        }
+                    }
+                    let json: Vec<Value> = groups
+                        .into_iter()
+                        .filter_map(|(material, name, variants)| {
+                            let mut map = Map::new();
+                            map.insert("material".into(), Value::from(material?));
+                            map.insert("variants".into(), Value::from(variants));
+                            if let Some(name) = name {
+                                map.insert("name".into(), Value::from(name));
+                            }
+                            Some(Value::Object(map))
+                        })
+                        .collect();
+                    if !json.is_empty() {
+                        extensions.get_or_insert_with(Map::new).insert(
+                            crate::khr::VARIANTS.to_owned(),
+                            serde_json::json!({ "mappings": json }),
+                        );
+                    }
+                }
+                if let Some(splats) = mishmesh_document::splats_of(read, primitive) {
+                    extensions.get_or_insert_with(Map::new).insert(
+                        crate::khr::SPLATS.to_owned(),
+                        crate::khr::splats_json(&splats),
+                    );
+                    self.used.insert(crate::khr::SPLATS);
+                }
+                let draco = match self.compression {
+                    Compression::Draco { quantization }
+                        if p.mode.gl() == 4
+                            && p.targets.is_empty()
+                            && !extensions
+                                .as_ref()
+                                .is_some_and(|e| e.contains_key(crate::khr::SPLATS)) =>
+                    {
+                        crate::compress::draco(&p.attributes, p.indices.as_deref(), quantization)
+                    }
+                    _ => None,
+                };
+                let (attributes, indices) = match draco {
+                    Some(draco) => {
+                        let (attributes, indices, extension) = self.draco_accessors(&p, draco);
+                        extensions
+                            .get_or_insert_with(Map::new)
+                            .insert(crate::compression::DRACO.to_owned(), extension);
+                        (attributes, Some(indices))
+                    }
+                    None => (
+                        self.attributes(&p.attributes, false),
+                        p.indices
+                            .as_ref()
+                            .map(|i| self.accessor(i, Usage::Index, false)),
+                    ),
+                };
+                let targets = p.targets.iter().map(|t| self.attributes(t, true)).collect();
+                primitives.push(json::Primitive {
+                    attributes,
+                    indices,
+                    material: index_of(&material_index, p.material),
+                    mode: (p.mode.gl() != 4).then_some(p.mode.gl()),
+                    targets,
+                    extensions,
+                    extras: json_extras(&p.extras),
+                });
+            }
+            let mut extensions = json_extensions(&mesh.extensions);
+            // Lossy compression changes the primitives, so import would drop the polygon form
+            // anyway: it no longer derives them exactly.
+            if let Some(polygons) = &mesh.polygons
+                && !self.compression.is_lossy()
+                && let Some(editable) = self.editable_mesh(&polygons.0, &material_index)
+            {
+                extensions
+                    .get_or_insert_with(Map::new)
+                    .insert(EDITABLE_MESH.to_owned(), editable);
+            }
+            self.root.meshes.push(json::Mesh {
+                primitives,
+                weights: mesh.weights.as_deref().cloned(),
+                name: mesh.name,
+                extensions,
+                extras: json_extras(&mesh.extras),
+            });
+        }
+        // Listed when used, whatever the imported file said.
+        let editable_used = self.root.meshes.iter().any(|m| {
+            m.extensions
+                .as_ref()
+                .is_some_and(|e| e.contains_key(EDITABLE_MESH))
+        });
+        self.root.extensions_used.retain(|e| e != EDITABLE_MESH);
+        if editable_used {
+            self.root.extensions_used.push(EDITABLE_MESH.to_owned());
+        }
+
+        // KHR_lights_punctual: the lights at the root, each node's by index.
+        let (lights, light_index) = if read.has_table::<Light>() {
+            indices::<Light>(read)
+        } else {
+            (Vec::new(), HashMap::new())
+        };
+        if !lights.is_empty() {
+            let json: Vec<_> = lights
+                .iter()
+                .map(|&l| crate::khr::light_json(&self.row(l)))
+                .collect();
+            self.root.extensions.get_or_insert_with(Map::new).insert(
+                crate::khr::LIGHTS.to_owned(),
+                serde_json::json!({ "lights": json }),
+            );
+            self.used.insert(crate::khr::LIGHTS);
+        }
+
+        let (nodes, node_index) = indices::<Node>(read);
+        let (skins, skin_index) = indices::<Skin>(read);
+        // KHR_implicit_shapes and KHR_physics_rigid_bodies (ADR-0029).
+        let (shapes, bodies, physics_indices) = crate::physics::export_roots(read);
+        if let Some(shapes) = shapes {
+            self.root
+                .extensions
+                .get_or_insert_with(Map::new)
+                .insert(crate::physics::SHAPES.to_owned(), shapes);
+            self.used.insert(crate::physics::SHAPES);
+        }
+        if let Some(bodies) = bodies {
+            self.root
+                .extensions
+                .get_or_insert_with(Map::new)
+                .insert(crate::physics::RIGID_BODIES.to_owned(), bodies);
+            self.used.insert(crate::physics::RIGID_BODIES);
+        }
+        for &handle in &nodes {
+            let n = self.row(handle);
+            let children = read
+                .rows_by_ordered(Node::PARENT, handle, Node::ORDER)
+                .into_iter()
+                .filter_map(|child| node_index.get(&child).copied())
+                .collect();
+            // EXT_mesh_gpu_instancing: the instances' attributes as accessors.
+            let instances = mishmesh_document::instances_of(read, handle).map(|instances| {
+                let attributes: Map<String, Value> = instances
+                    .attributes
+                    .iter()
+                    .map(|(name, data)| {
+                        (
+                            name.clone(),
+                            Value::from(self.accessor(data, Usage::Other, false)),
+                        )
+                    })
+                    .collect();
+                self.used.insert(crate::khr::INSTANCING);
+                serde_json::json!({ "attributes": attributes })
+            });
+            let extensions = {
+                let light = index_of(&light_index, mishmesh_document::light_of(read, handle));
+                let mut map = json_extensions(&n.extensions);
+                if let Some(light) = light {
+                    map.get_or_insert_with(Map::new).insert(
+                        crate::khr::LIGHTS.to_owned(),
+                        serde_json::json!({ "light": light }),
+                    );
+                }
+                if let Some(instances) = instances {
+                    map.get_or_insert_with(Map::new)
+                        .insert(crate::khr::INSTANCING.to_owned(), instances);
+                }
+                self.node_flags(handle, &mut map);
+                if let Some(physics) =
+                    crate::physics::export_node(read, handle, &physics_indices, &|n| {
+                        node_index.get(&n).copied()
+                    })
+                {
+                    map.get_or_insert_with(Map::new)
+                        .insert(crate::physics::RIGID_BODIES.to_owned(), physics);
+                    self.used.insert(crate::physics::RIGID_BODIES);
+                }
+                map
+            };
+            self.root.nodes.push(json::Node {
+                camera: index_of(&camera_index, n.camera),
+                children,
+                skin: index_of(&skin_index, n.skin),
+                matrix: None,
+                mesh: index_of(&mesh_index, n.mesh),
+                rotation: (n.rotation != [0.0, 0.0, 0.0, 1.0]).then_some(n.rotation),
+                scale: (n.scale != [1.0; 3]).then_some(n.scale),
+                translation: (n.translation != [0.0; 3]).then_some(n.translation),
+                weights: n.weights.as_deref().cloned(),
+                name: n.name,
+                extensions,
+                extras: json_extras(&n.extras),
+            });
+        }
+        for &handle in &skins {
+            let skin = self.row(handle);
+            let joints = read
+                .rows_by_ordered(SkinJoint::SKIN, handle, SkinJoint::ORDER)
+                .into_iter()
+                .filter_map(|joint| index_of(&node_index, self.row(joint).node))
+                .collect();
+            let inverse_bind_matrices = skin
+                .inverse_bind_matrices
+                .as_ref()
+                .map(|m| self.accessor(m, Usage::Other, false));
+            self.root.skins.push(json::Skin {
+                inverse_bind_matrices,
+                skeleton: index_of(&node_index, skin.skeleton),
+                joints,
+                name: skin.name,
+                extensions: json_extensions(&skin.extensions),
+                extras: json_extras(&skin.extras),
+            });
+        }
+
+        let (scenes, scene_index) = indices::<Scene>(read);
+        for &handle in &scenes {
+            let scene = self.row(handle);
+            let roots = read
+                .rows_by_ordered(SceneRoot::SCENE, handle, SceneRoot::ORDER)
+                .into_iter()
+                .filter_map(|root| index_of(&node_index, self.row(root).node))
+                .collect();
+            self.root.scenes.push(json::Scene {
+                nodes: roots,
+                name: scene.name,
+                extensions: json_extensions(&scene.extensions),
+                extras: json_extras(&scene.extras),
+            });
+        }
+        self.root.scene = index_of(&scene_index, asset.default_scene);
+
+        let (_, animation_index) = indices::<Animation>(read);
+        fn by_row<T>(map: &HashMap<Handle<T>, u32>) -> HashMap<RowRef, u32> {
+            map.iter().map(|(h, &i)| (h.row(), i)).collect()
+        }
+        let core: crate::tables::CoreIndices = [
+            ("Sampler", by_row(&sampler_index)),
+            ("Image", by_row(&image_index)),
+            ("Texture", by_row(&texture_index)),
+            ("Material", by_row(&material_index)),
+            ("Camera", by_row(&camera_index)),
+            ("Mesh", by_row(&mesh_index)),
+            ("Node", by_row(&node_index)),
+            ("Skin", by_row(&skin_index)),
+            ("Scene", by_row(&scene_index)),
+            ("Animation", by_row(&animation_index)),
+        ]
+        .into_iter()
+        .collect();
+        // Supported extensions (ADR-0017) are listed where the document uses them, whatever the
+        // imported file listed; quantized geometry requires its extension.
+        self.root
+            .extensions_used
+            .retain(|e| !crate::khr::MANAGED.contains(&e.as_str()));
+        self.root
+            .extensions_required
+            .retain(|e| !crate::khr::MANAGED.contains(&e.as_str()));
+        self.root
+            .extensions_used
+            .extend(self.used.iter().map(|e| (*e).to_owned()));
+        if self.used.contains(crate::khr::MESH_QUANTIZATION) {
+            self.required.insert(crate::khr::MESH_QUANTIZATION);
+        }
+        self.root
+            .extensions_required
+            .extend(self.required.iter().map(|e| (*e).to_owned()));
+
+        // The timeline's frame rate (ADR-0016), when it isn't the default.
+        self.root.extensions_used.retain(|e| e != crate::TIMELINE);
+        if asset.frame_rate != 30.0 && asset.frame_rate > 0.0 {
+            self.root.extensions.get_or_insert_with(Map::new).insert(
+                crate::TIMELINE.to_owned(),
+                serde_json::json!({ "frameRate": asset.frame_rate }),
+            );
+            self.root.extensions_used.push(crate::TIMELINE.to_owned());
+        }
+
+        // Extensions' tables (ADR-0015), listed as used when there are any.
+        self.root.extensions_used.retain(|e| e != crate::TABLES);
+        if let Some(tables) = crate::tables::export(read, &core) {
+            self.root
+                .extensions
+                .get_or_insert_with(Map::new)
+                .insert(crate::TABLES.to_owned(), tables);
+            self.root.extensions_used.push(crate::TABLES.to_owned());
+        }
+
+        let animations: Vec<Handle<Animation>> = read.rows::<Animation>().collect();
+        for handle in animations {
+            let animation = self.row(handle);
+            let mut sampler_index = HashMap::new();
+            let mut samplers = Vec::new();
+            for sampler in
+                read.rows_by_ordered(AnimationSampler::ANIMATION, handle, AnimationSampler::ORDER)
+            {
+                let s = self.row(sampler);
+                sampler_index.insert(sampler, samplers.len() as u32);
+                samplers.push(json::AnimationSampler {
+                    input: self.accessor(&s.input, Usage::Other, true),
+                    interpolation: match s.interpolation {
+                        Interpolation::Linear => None,
+                        Interpolation::Step => Some("STEP".to_owned()),
+                        Interpolation::CubicSpline => Some("CUBICSPLINE".to_owned()),
+                    },
+                    output: self.accessor(&s.output, Usage::Other, false),
+                    extensions: json_extensions(&s.extensions),
+                    extras: json_extras(&s.extras),
+                });
+            }
+            let mut channels = Vec::new();
+            for channel in
+                read.rows_by_ordered(AnimationChannel::ANIMATION, handle, AnimationChannel::ORDER)
+            {
+                let c = self.row(channel);
+                let Some(sampler) = index_of(&sampler_index, c.sampler) else {
+                    continue;
+                };
+                let mut target_extensions = json_extensions(&c.target_extensions);
+                // KHR_animation_pointer: the pointer, with its owner's index in this file.
+                if let Some(pointer) = mishmesh_document::channel_pointer(read, channel) {
+                    let index = |owner, row| {
+                        use crate::pointer::Owner;
+                        let table = match owner {
+                            Owner::Node => "Node",
+                            Owner::Material => "Material",
+                            Owner::Camera => "Camera",
+                            Owner::Mesh => "Mesh",
+                            Owner::Light => {
+                                return light_index
+                                    .iter()
+                                    .find(|(h, _)| h.row() == row)
+                                    .map(|(_, &i)| i);
+                            }
+                        };
+                        core.get(table)?.get(&row).copied()
+                    };
+                    let Some(Value::Object(pointer)) = crate::pointer::export(&pointer, index)
+                    else {
+                        continue;
+                    };
+                    target_extensions
+                        .get_or_insert_with(Map::new)
+                        .extend(pointer);
+                }
+                if target_extensions
+                    .as_ref()
+                    .is_some_and(|e| e.contains_key(crate::pointer::ANIMATION_POINTER))
+                {
+                    self.used.insert(crate::pointer::ANIMATION_POINTER);
+                }
+                channels.push(json::Channel {
+                    sampler,
+                    target: json::ChannelTarget {
+                        node: index_of(&node_index, c.target_node),
+                        path: match c.target_path {
+                            TargetPath::Translation => "translation".to_owned(),
+                            TargetPath::Rotation => "rotation".to_owned(),
+                            TargetPath::Scale => "scale".to_owned(),
+                            TargetPath::Weights => "weights".to_owned(),
+                            TargetPath::Other(path) => path,
+                        },
+                        extensions: target_extensions,
+                        extras: json_extras(&c.target_extras),
+                    },
+                    extensions: json_extensions(&c.extensions),
+                    extras: json_extras(&c.extras),
+                });
+            }
+            self.root.animations.push(json::Animation {
+                channels,
+                samplers,
+                name: animation.name,
+                extensions: json_extensions(&animation.extensions),
+                extras: json_extras(&animation.extras),
+            });
+        }
+
+        // Animations are written after the extensions were listed.
+        if self.used.contains(crate::pointer::ANIMATION_POINTER) {
+            self.root
+                .extensions_used
+                .push(crate::pointer::ANIMATION_POINTER.to_owned());
+        }
+        crate::khr::export_xmp(read, &mut self.root, &core);
+
+        let mut fallback = None;
+        if let Compression::Meshopt { quantization } = self.compression {
+            let mut quantized = false;
+            fallback = crate::compress::meshopt(
+                &mut self.root,
+                &mut self.bin,
+                quantization,
+                1,
+                &mut quantized,
+            );
+            let mut list = |name: &str, required: bool| {
+                for list in [
+                    Some(&mut self.root.extensions_used),
+                    required.then_some(&mut self.root.extensions_required),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if !list.iter().any(|e| e == name) {
+                        list.push(name.to_owned());
+                    }
+                }
+            };
+            if fallback.is_some() {
+                list(crate::compression::MESHOPT_EXT, true);
+            }
+            if quantized {
+                list(crate::khr::MESH_QUANTIZATION, true);
+            }
+        }
+        if !self.bin.is_empty() {
+            self.root.buffers.push(json::Buffer {
+                uri: bin_uri.map(str::to_owned),
+                byte_length: self.bin.len(),
+                ..Default::default()
+            });
+        }
+        if let Some(length) = fallback {
+            // Compressed views' place: a buffer without data, which viewers needn't load.
+            self.root.buffers.push(json::Buffer {
+                byte_length: length,
+                extensions: Some(Map::from_iter([(
+                    crate::compression::MESHOPT_EXT.to_owned(),
+                    serde_json::json!({ "fallback": true }),
+                )])),
+                ..Default::default()
+            });
+        }
+        (self.root, self.bin, self.files)
+    }
+
+    /// The `MISHMESH_editable_mesh` extension object for a polygon form (see `crate` docs), or
+    /// `None` if it has no points.
+    fn editable_mesh(
+        &mut self,
+        editable: &EditableMesh,
+        material_index: &HashMap<Handle<Material>, u32>,
+    ) -> Option<Value> {
+        let flat = editable.form.to_flat();
+        if flat.positions.is_empty() {
+            return None;
+        }
+        let write = |exporter: &mut Self, encoding: Encoding, values: Values| {
+            exporter.write_accessor(&AttributeData { encoding, values }, Usage::Other, false)
+        };
+        let indices = |exporter: &mut Self, values: Vec<u32>| {
+            (!values.is_empty()).then(|| write(exporter, INDEX_ENCODING, Values::U32(values)))
+        };
+
+        let mut points = Map::new();
+        let position = write(
+            self,
+            Encoding {
+                kind: ElementKind::Vec3,
+                ..Encoding::default()
+            },
+            Values::F32(flat.positions),
+        );
+        points.insert("POSITION".into(), position.into());
+        let mut corners = Map::new();
+        let mut targets: Vec<Map<String, Value>> = Vec::new();
+        for attribute in flat.attributes {
+            if attribute.data.values.is_empty() {
+                continue;
+            }
+            let index = self.write_accessor(&attribute.data, Usage::Other, false);
+            let map = match (attribute.domain, attribute.target) {
+                (Domain::Point, None) => &mut points,
+                (Domain::Point, Some(target)) => {
+                    let target = target as usize;
+                    if targets.len() <= target {
+                        targets.resize_with(target + 1, Map::new);
+                    }
+                    &mut targets[target]
+                }
+                (Domain::Corner, _) => &mut corners,
+            };
+            map.insert(attribute.name, index.into());
+        }
+
+        let mut object = Map::new();
+        object.insert("points".into(), points.into());
+        if !targets.is_empty() {
+            object.insert("targets".into(), targets.into());
+        }
+        let mut faces = Map::new();
+        for (key, values) in [
+            ("sizes", flat.face_sizes),
+            ("points", flat.face_points),
+            ("slots", flat.face_slots),
+        ] {
+            if let Some(index) = indices(self, values) {
+                faces.insert(key.into(), index.into());
+            }
+        }
+        if !faces.is_empty() {
+            object.insert("faces".into(), faces.into());
+        }
+        if !corners.is_empty() {
+            object.insert("corners".into(), corners.into());
+        }
+        for (key, values) in [
+            ("sharpEdges", flat.sharp_edges),
+            ("looseEdges", flat.loose_edges),
+        ] {
+            if let Some(index) = indices(self, values) {
+                object.insert(key.into(), index.into());
+            }
+        }
+        let slots: Vec<Value> = editable
+            .slots
+            .iter()
+            .map(|slot| {
+                let mut s = Map::new();
+                if let Some(material) = index_of(material_index, slot.material) {
+                    s.insert("material".into(), material.into());
+                }
+                if let Some(extras) = json_extras(&slot.extras) {
+                    s.insert("extras".into(), extras);
+                }
+                if let Some(extensions) = json_extensions(&slot.extensions) {
+                    s.insert("extensions".into(), extensions.into());
+                }
+                Value::Object(s)
+            })
+            .collect();
+        object.insert("slots".into(), slots.into());
+        Some(Value::Object(object))
+    }
+
+    /// A Draco-encoded primitive's accessors, which have no buffer views (the stream holds
+    /// their data), and its extension object.
+    fn draco_accessors(
+        &mut self,
+        p: &Primitive,
+        draco: crate::compress::DracoPrimitive,
+    ) -> (BTreeMap<String, u32>, u32, Value) {
+        let view = self.view(&draco.stream, None, None);
+        self.used.insert(crate::compression::DRACO);
+        self.required.insert(crate::compression::DRACO);
+        let mut attributes = BTreeMap::new();
+        for (name, data) in p.attributes.iter() {
+            if crate::khr::needs_quantization(name, data.encoding, false) {
+                self.used.insert(crate::khr::MESH_QUANTIZATION);
+            }
+            let position = name == "POSITION";
+            self.root.accessors.push(json::Accessor {
+                component_type: data.encoding.component.gl(),
+                normalized: data.encoding.normalized,
+                count: draco.points,
+                kind: data.encoding.kind.gltf().to_owned(),
+                max: position.then(|| draco.max.clone()),
+                min: position.then(|| draco.min.clone()),
+                ..Default::default()
+            });
+            attributes.insert(name.clone(), (self.root.accessors.len() - 1) as u32);
+        }
+        self.root.accessors.push(json::Accessor {
+            component_type: crate::compress::draco_index_component(draco.points),
+            count: draco.triangles * 3,
+            kind: "SCALAR".to_owned(),
+            ..Default::default()
+        });
+        let indices = (self.root.accessors.len() - 1) as u32;
+        (
+            attributes,
+            indices,
+            crate::compress::draco_extension(view, &draco.ids),
+        )
+    }
+
+    fn attributes(&mut self, attributes: &Attributes, target: bool) -> BTreeMap<String, u32> {
+        attributes
+            .iter()
+            .map(|(name, data)| {
+                if crate::khr::needs_quantization(name, data.encoding, target) {
+                    self.used.insert(crate::khr::MESH_QUANTIZATION);
+                }
+                (
+                    name.clone(),
+                    self.accessor(data, Usage::Vertex, name == "POSITION"),
+                )
+            })
+            .collect()
+    }
+
+    /// Appends a buffer view (4-byte aligned) and returns its index.
+    fn view(&mut self, bytes: &[u8], stride: Option<usize>, target: Option<u32>) -> u32 {
+        self.bin.resize(self.bin.len().next_multiple_of(4), 0);
+        self.root.buffer_views.push(json::BufferView {
+            buffer: 0,
+            byte_offset: self.bin.len(),
+            byte_length: bytes.len(),
+            byte_stride: stride,
+            target,
+            ..Default::default()
+        });
+        self.bin.extend_from_slice(bytes);
+        (self.root.buffer_views.len() - 1) as u32
+    }
+
+    fn accessor(&mut self, data: &SharedData, usage: Usage, bounds: bool) -> u32 {
+        if let Some(&index) = self.accessors.get(&Arc::as_ptr(data)) {
+            return index;
+        }
+        let index = self.write_accessor(data, usage, bounds);
+        self.accessors.insert(Arc::as_ptr(data), index);
+        index
+    }
+
+    /// Writes an accessor without sharing it: for data that isn't in the document (the cache
+    /// above keys on addresses, which freed data can hand on).
+    fn write_accessor(&mut self, data: &AttributeData, usage: Usage, bounds: bool) -> u32 {
+        let size = accessor::element_size(data.encoding);
+        // Vertex attributes must start every element on a 4-byte boundary.
+        let stride = if usage == Usage::Vertex {
+            size.next_multiple_of(4)
+        } else {
+            size
+        };
+        let encoded = accessor::encode(data, stride);
+        let target = match usage {
+            Usage::Vertex => Some(ARRAY_BUFFER),
+            Usage::Index => Some(ELEMENT_ARRAY_BUFFER),
+            Usage::Other => None,
+        };
+        let view = self.view(&encoded.bytes, (stride != size).then_some(stride), target);
+        let has_bounds = bounds && !encoded.min.is_empty();
+        self.root.accessors.push(json::Accessor {
+            buffer_view: Some(view),
+            component_type: data.encoding.component.gl(),
+            normalized: data.encoding.normalized,
+            count: data.count(),
+            kind: data.encoding.kind.gltf().to_owned(),
+            max: has_bounds.then(|| encoded.max.clone()),
+            min: has_bounds.then(|| encoded.min.clone()),
+            ..Default::default()
+        });
+        (self.root.accessors.len() - 1) as u32
+    }
+}
+
+/// A texture reference as glTF's texture info (with `KHR_texture_transform` if it has one).
+fn texture_info(
+    t: &TextureRef,
+    textures: &HashMap<Handle<Texture>, u32>,
+    used: &mut std::collections::BTreeSet<&'static str>,
+) -> Option<json::TextureInfo> {
+    let mut extensions = json_extensions(&t.extensions);
+    if let Some(transform) = &t.transform {
+        extensions.get_or_insert_with(Map::new).insert(
+            crate::khr::TEXTURE_TRANSFORM.to_owned(),
+            crate::khr::texture_transform_json(transform),
+        );
+        used.insert(crate::khr::TEXTURE_TRANSFORM);
+    }
+    Some(json::TextureInfo {
+        index: *textures.get(&t.texture)?,
+        tex_coord: t.tex_coord,
+        extensions,
+        extras: json_extras(&t.extras),
+        ..Default::default()
+    })
+}
+
+fn material(
+    m: &Material,
+    textures: &HashMap<Handle<Texture>, u32>,
+    used: &mut std::collections::BTreeSet<&'static str>,
+) -> json::Material {
+    let defaults = Material::default();
+    let mut info = |texture: &Option<TextureRef>| {
+        texture
+            .as_ref()
+            .and_then(|t| texture_info(t, textures, used))
+    };
+    let pbr = json::PbrMetallicRoughness {
+        base_color_factor: (m.base_color_factor != defaults.base_color_factor)
+            .then_some(m.base_color_factor),
+        base_color_texture: info(&m.base_color_texture),
+        metallic_factor: (m.metallic_factor != defaults.metallic_factor)
+            .then_some(m.metallic_factor),
+        roughness_factor: (m.roughness_factor != defaults.roughness_factor)
+            .then_some(m.roughness_factor),
+        metallic_roughness_texture: info(&m.metallic_roughness_texture),
+        extensions: json_extensions(&m.pbr_extensions),
+        extras: json_extras(&m.pbr_extras),
+    };
+    let pbr_is_default = pbr.base_color_factor.is_none()
+        && pbr.base_color_texture.is_none()
+        && pbr.metallic_factor.is_none()
+        && pbr.roughness_factor.is_none()
+        && pbr.metallic_roughness_texture.is_none()
+        && pbr.extensions.is_none()
+        && pbr.extras.is_none();
+    json::Material {
+        name: m.name.clone(),
+        pbr_metallic_roughness: (!pbr_is_default).then_some(pbr),
+        normal_texture: info(&m.normal_texture).map(|mut t| {
+            t.scale = (m.normal_scale != 1.0).then_some(m.normal_scale);
+            t
+        }),
+        occlusion_texture: info(&m.occlusion_texture).map(|mut t| {
+            t.strength = (m.occlusion_strength != 1.0).then_some(m.occlusion_strength);
+            t
+        }),
+        emissive_texture: info(&m.emissive_texture),
+        emissive_factor: (m.emissive_factor != defaults.emissive_factor)
+            .then_some(m.emissive_factor),
+        alpha_mode: match m.alpha_mode {
+            AlphaMode::Opaque => None,
+            AlphaMode::Mask => Some("MASK".to_owned()),
+            AlphaMode::Blend => Some("BLEND".to_owned()),
+        },
+        alpha_cutoff: (m.alpha_mode == AlphaMode::Mask && m.alpha_cutoff != 0.5)
+            .then_some(m.alpha_cutoff),
+        double_sided: m.double_sided,
+        extensions: json_extensions(&m.extensions),
+        extras: json_extras(&m.extras),
+    }
+}
+
+/// The MIME type of embedded image bytes without one, from their signature.
+fn sniff_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn json_extras(value: &Extras) -> json::Extras {
+    value.as_deref().cloned()
+}
+
+fn json_extensions(value: &Extensions) -> json::Extensions {
+    value.as_deref().cloned()
+}

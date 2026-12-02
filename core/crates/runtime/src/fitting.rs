@@ -1,0 +1,600 @@
+//! Making colliders that fit a mesh (ADR-0029): a convex hull, or the box, sphere, capsule or
+//! cylinder that best encloses it.
+//!
+//! - `physics.fit_box`, `physics.fit_sphere`, `physics.fit_capsule`, `physics.fit_cylinder`,
+//!   `physics.fit_hull` (`{"max_points": n?}`), `physics.collide_mesh`: give each selected node
+//!   with a mesh a collider fitted to it,
+//!   replacing the collider it had. Implicit shapes are centred on the node using them and turned
+//!   with it, so a fitted shape goes on a child node ("… Collider") placed to fit, which the gizmo
+//!   moves and edit mode's handles resize; colliders on child nodes belong to the parent's rigid
+//!   body. A hull is a new mesh of
+//!   at most `max_points` points (32 by default) on a hidden child node, the collider using it as
+//!   a convex hull, which edit mode can reshape; "mesh" collides with the node's own triangles.
+//!
+//! Fitting works in the mesh's own space, on its rest positions.
+
+use std::sync::Arc;
+
+use glam::{Mat3, Quat, Vec3};
+use mishmesh_document::{
+    Collider, EditableMesh, Mesh, Node, NodeVisibility, Polygons, Primitive, Shape, ShapeKind, Slot,
+};
+use mishmesh_mesh::polygon::PolygonMesh;
+use mishmesh_mesh::primitive::{ComponentType, ElementKind, Encoding};
+use mishmesh_store::{Handle, Read, Transaction};
+use serde_json::Value;
+
+use crate::command::{Command, CommandError, CommandInfo, Context, Registry};
+
+pub(crate) fn register(registry: &mut Registry) {
+    for kind in ["box", "sphere", "capsule", "cylinder", "hull", "mesh"] {
+        registry.register(FitCollider(kind));
+    }
+}
+
+/// A mesh's rest positions, in its own space.
+pub fn mesh_points(read: &impl Read, mesh: Handle<Mesh>) -> Vec<Vec3> {
+    let mut points = Vec::new();
+    for primitive in read.rows_by(Primitive::MESH, mesh) {
+        let Ok(attributes) = read.get(Primitive::ATTRIBUTES, primitive) else {
+            continue;
+        };
+        if let Some((_, data)) = attributes.iter().find(|(n, _)| n == "POSITION") {
+            let width = data.encoding.kind.components();
+            for e in 0..data.count() {
+                points.push(Vec3::new(
+                    data.values.get(e * width) as f32,
+                    data.values.get(e * width + 1) as f32,
+                    data.values.get(e * width + 2) as f32,
+                ));
+            }
+        }
+    }
+    points
+}
+
+/// A shape fitted to points: its kind and measurements, and where it sits in their space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fit {
+    pub shape: Shape,
+    pub centre: Vec3,
+    pub rotation: Quat,
+}
+
+fn mean(points: &[Vec3]) -> Vec3 {
+    points.iter().sum::<Vec3>() / points.len().max(1) as f32
+}
+
+/// The points' principal axes, the most spread first (columns of a rotation).
+fn principal_axes(points: &[Vec3]) -> Mat3 {
+    let centre = mean(points);
+    let mut covariance = [[0.0f64; 3]; 3];
+    for p in points {
+        let d = (*p - centre).to_array().map(f64::from);
+        for i in 0..3 {
+            for j in 0..3 {
+                covariance[i][j] += d[i] * d[j];
+            }
+        }
+    }
+    // Jacobi eigenvalue iteration on the symmetric 3×3 matrix.
+    let mut a = covariance;
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0f64]];
+    for _ in 0..32 {
+        let (mut p, mut q, mut largest) = (0, 1, 0.0);
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            if a[i][j].abs() > largest {
+                (p, q, largest) = (i, j, a[i][j].abs());
+            }
+        }
+        if largest < 1e-12 {
+            break;
+        }
+        let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+        let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+        let t = if theta == 0.0 { 1.0 } else { t };
+        let (c, s) = (1.0 / (t * t + 1.0).sqrt(), t / (t * t + 1.0).sqrt());
+        let mut next = a;
+        for k in 0..3 {
+            next[k][p] = c * a[k][p] - s * a[k][q];
+            next[k][q] = s * a[k][p] + c * a[k][q];
+        }
+        let rotated = next;
+        for k in 0..3 {
+            next[p][k] = c * rotated[p][k] - s * rotated[q][k];
+            next[q][k] = s * rotated[p][k] + c * rotated[q][k];
+        }
+        a = next;
+        for row in &mut v {
+            let (vp, vq) = (row[p], row[q]);
+            row[p] = c * vp - s * vq;
+            row[q] = s * vp + c * vq;
+        }
+    }
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|&i, &j| a[j][j].total_cmp(&a[i][i]));
+    let column = |k: usize| Vec3::new(v[0][k] as f32, v[1][k] as f32, v[2][k] as f32).normalize();
+    let (x, y) = (column(order[0]), column(order[1]));
+    // Right-handed.
+    Mat3::from_cols(x, y, x.cross(y))
+}
+
+/// The smallest box around the points along `axes`: its centre and full extents.
+fn box_along(points: &[Vec3], axes: Mat3) -> (Vec3, Vec3) {
+    let inverse = axes.transpose();
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for p in points {
+        let local = inverse * *p;
+        min = min.min(local);
+        max = max.max(local);
+    }
+    (axes * ((min + max) * 0.5), max - min)
+}
+
+/// A rotation turning +Y onto `axis`.
+fn y_to(axis: Vec3) -> Quat {
+    Quat::from_rotation_arc(Vec3::Y, axis.normalize())
+}
+
+/// Fits `kind` around `points`; `None` without points.
+pub fn fit(points: &[Vec3], kind: ShapeKind) -> Option<Fit> {
+    if points.is_empty() {
+        return None;
+    }
+    let axes = principal_axes(points);
+    Some(match kind {
+        ShapeKind::Box => {
+            // Along the mesh's own axes or its principal ones, whichever is smaller.
+            let (aligned_centre, aligned) = box_along(points, Mat3::IDENTITY);
+            let (centre, size) = box_along(points, axes);
+            let volume = |s: Vec3| s.x * s.y * s.z;
+            let (centre, size, rotation) = if volume(size) < volume(aligned) * 0.95 {
+                (centre, size, Quat::from_mat3(&axes))
+            } else {
+                (aligned_centre, aligned, Quat::IDENTITY)
+            };
+            Fit {
+                shape: Shape {
+                    kind,
+                    size: size.to_array(),
+                    ..Shape::default()
+                },
+                centre,
+                rotation,
+            }
+        }
+        ShapeKind::Sphere => {
+            // Ritter's sphere, then grown point by point.
+            let far = |from: Vec3| {
+                *points
+                    .iter()
+                    .max_by(|a, b| {
+                        a.distance_squared(from)
+                            .total_cmp(&b.distance_squared(from))
+                    })
+                    .expect("not empty")
+            };
+            let a = far(points[0]);
+            let b = far(a);
+            let mut centre = (a + b) * 0.5;
+            let mut radius = a.distance(b) * 0.5;
+            for &p in points {
+                let d = p.distance(centre);
+                if d > radius {
+                    let grown = (radius + d) * 0.5;
+                    centre += (p - centre) * ((grown - radius) / d);
+                    radius = grown;
+                }
+            }
+            // Also try the box's centre, which suits symmetric meshes better.
+            let (box_centre, _) = box_along(points, Mat3::IDENTITY);
+            let box_radius = points
+                .iter()
+                .map(|p| p.distance(box_centre))
+                .fold(0.0, f32::max);
+            if box_radius < radius {
+                (centre, radius) = (box_centre, box_radius);
+            }
+            Fit {
+                shape: Shape {
+                    kind,
+                    radius,
+                    ..Shape::default()
+                },
+                centre,
+                rotation: Quat::IDENTITY,
+            }
+        }
+        ShapeKind::Capsule | ShapeKind::Cylinder => {
+            // Along the longest principal axis (or the mesh's own Y when that's as long).
+            let (_, aligned) = box_along(points, Mat3::IDENTITY);
+            let axis = if aligned.y >= aligned.x.max(aligned.z) * 0.98 {
+                Vec3::Y
+            } else {
+                axes.x_axis
+            };
+            let centre = mean(points);
+            let radial = |p: Vec3| {
+                let d = p - centre;
+                (d - axis * d.dot(axis)).length()
+            };
+            // The radius around the axis through the points' middle, not their mean.
+            let mut middle = centre;
+            for _ in 0..2 {
+                let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+                for p in points {
+                    let d = *p - middle;
+                    let off = d - axis * d.dot(axis);
+                    lo = lo.min(off);
+                    hi = hi.max(off);
+                }
+                middle += (lo + hi) * 0.5;
+            }
+            let _ = radial;
+            let radial = |p: Vec3| {
+                let d = p - middle;
+                (d - axis * d.dot(axis)).length()
+            };
+            let radius = points.iter().map(|&p| radial(p)).fold(0.0, f32::max);
+            let along = |p: Vec3| (p - middle).dot(axis);
+            let (low, high) = if kind == ShapeKind::Cylinder {
+                points
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &p| {
+                        (lo.min(along(p)), hi.max(along(p)))
+                    })
+            } else {
+                // The segment whose rounded ends just reach every point.
+                let mut low = f32::INFINITY;
+                let mut high = f32::NEG_INFINITY;
+                for &p in points {
+                    let reach = (radius * radius - radial(p).powi(2)).max(0.0).sqrt();
+                    low = low.min(along(p) + reach);
+                    high = high.max(along(p) - reach);
+                }
+                if low > high {
+                    let mid = (low + high) * 0.5;
+                    (mid, mid)
+                } else {
+                    (low, high)
+                }
+            };
+            Fit {
+                shape: Shape {
+                    kind,
+                    height: high - low,
+                    radius_top: radius,
+                    radius_bottom: radius,
+                    radius,
+                    ..Shape::default()
+                },
+                centre: middle + axis * ((low + high) * 0.5),
+                rotation: y_to(axis),
+            }
+        }
+    })
+}
+
+/// The convex hull of `points` with at most `max_points` corners, as a polygon form of
+/// triangles, every edge sharp. `None` for fewer than four points not all in a plane.
+pub fn hull(points: &[Vec3], max_points: usize) -> Option<PolygonMesh> {
+    use rapier3d::parry::math::Vector3;
+    let convert = |p: &Vec3| Vector3::new(p.x, p.y, p.z);
+    let input: Vec<Vector3> = points.iter().map(convert).collect();
+    let (mut vertices, mut triangles) =
+        rapier3d::parry::transformation::try_convex_hull(&input).ok()?;
+    if vertices.len() > max_points.max(4) {
+        // Keep the corners spread furthest apart, then hull those.
+        let corners: Vec<Vec3> = vertices.iter().map(|v| Vec3::new(v.x, v.y, v.z)).collect();
+        let mut chosen: Vec<usize> = vec![0];
+        let mut nearest: Vec<f32> = corners
+            .iter()
+            .map(|c| c.distance_squared(corners[0]))
+            .collect();
+        while chosen.len() < max_points.max(4) {
+            let (next, _) = nearest
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .expect("not empty");
+            chosen.push(next);
+            for (i, c) in corners.iter().enumerate() {
+                nearest[i] = nearest[i].min(c.distance_squared(corners[next]));
+            }
+        }
+        let subset: Vec<Vector3> = chosen.iter().map(|&i| vertices[i]).collect();
+        (vertices, triangles) = rapier3d::parry::transformation::try_convex_hull(&subset).ok()?;
+    }
+    if triangles.len() < 4 {
+        return None;
+    }
+    let mut form = PolygonMesh::new();
+    let ids: Vec<u32> = vertices
+        .iter()
+        .map(|v| form.add_point([v.x, v.y, v.z]))
+        .collect();
+    for [a, b, c] in triangles {
+        form.add_face(&[ids[a as usize], ids[b as usize], ids[c as usize]], 0);
+    }
+    form.add_attribute(
+        "NORMAL",
+        mishmesh_mesh::polygon::Domain::Corner,
+        None,
+        Encoding {
+            component: ComponentType::F32,
+            normalized: false,
+            kind: ElementKind::Vec3,
+        },
+        mishmesh_mesh::polygon::AttributeValues::F32(mishmesh_mesh::polygon::Chunked::new(3)),
+    );
+    for edge in form.edges().collect::<Vec<_>>() {
+        form.set_sharp(edge, true);
+    }
+    let all: Vec<u32> = form.points().collect();
+    form.recompute_normals(&all);
+    Some(form)
+}
+
+/// Removes `node`'s collider rows and the child nodes earlier fits made for it.
+fn clear_collider(tx: &mut Transaction<'_>, node: Handle<Node>) -> Result<(), CommandError> {
+    if tx.has_table::<Collider>() {
+        for row in tx.rows_by(Collider::NODE, node).collect::<Vec<_>>() {
+            tx.delete(row)?;
+        }
+    }
+    let name = tx.get(Node::NAME, node)?.clone().unwrap_or_default();
+    for child in tx.rows_by(Node::PARENT, node).collect::<Vec<_>>() {
+        let child_name = tx.get(Node::NAME, child)?.clone().unwrap_or_default();
+        if child_name == format!("{name} Collider") {
+            let mesh = tx.get(Node::MESH, child)?.filter(|&m| tx.contains(m));
+            tx.delete(child)?;
+            // A hull mesh nothing else shows goes with it.
+            if let Some(mesh) = mesh
+                && !tx
+                    .rows::<Node>()
+                    .any(|n| tx.get(Node::MESH, n).ok().copied().flatten() == Some(mesh))
+            {
+                tx.delete(mesh)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fits colliders of one kind to the selected nodes' meshes (see the module docs).
+struct FitCollider(&'static str);
+
+impl Command for FitCollider {
+    fn info(&self) -> CommandInfo {
+        let (id, label) = match self.0 {
+            "box" => ("physics.fit_box", "Fit Box Collider"),
+            "sphere" => ("physics.fit_sphere", "Fit Sphere Collider"),
+            "capsule" => ("physics.fit_capsule", "Fit Capsule Collider"),
+            "cylinder" => ("physics.fit_cylinder", "Fit Cylinder Collider"),
+            "hull" => ("physics.fit_hull", "Fit Convex Hull Collider"),
+            _ => ("physics.collide_mesh", "Collide with Mesh"),
+        };
+        CommandInfo {
+            id,
+            label,
+            menu: Some("Node/Collider"),
+            shortcuts: &[],
+        }
+    }
+
+    fn poll(&self, context: &Context) -> bool {
+        context.active_mesh.is_some()
+    }
+
+    fn run(
+        &self,
+        tx: &mut Transaction<'_>,
+        context: &Context,
+        args: &Value,
+    ) -> Result<(), CommandError> {
+        let kind = self.0;
+        let max_points = args
+            .get("max_points")
+            .and_then(Value::as_u64)
+            .map_or(32, |n| n.clamp(4, 255) as usize);
+        let nodes: Vec<Handle<Node>> = context
+            .selection
+            .iter()
+            .copied()
+            .filter(|&n| tx.contains(n) && tx.get(Node::MESH, n).ok().copied().flatten().is_some())
+            .collect();
+        if nodes.is_empty() {
+            return Err(CommandError::InvalidArguments(
+                "select a node with a mesh to fit a collider to".into(),
+            ));
+        }
+        for node in nodes {
+            let mesh = tx.get(Node::MESH, node)?.expect("filtered above");
+            clear_collider(tx, node)?;
+            let name = tx
+                .get(Node::NAME, node)?
+                .clone()
+                .unwrap_or_else(|| "Node".into());
+            let points = mesh_points(tx, mesh);
+            let child = |tx: &mut Transaction<'_>, translation: Vec3, rotation: Quat| {
+                let child =
+                    crate::commands::add_node(tx, context, format!("{name} Collider"), Some(node))?;
+                tx.set(Node::TRANSLATION, child, translation.to_array())?;
+                tx.set(Node::ROTATION, child, rotation.to_array())?;
+                Ok::<_, CommandError>(child)
+            };
+            match kind {
+                "mesh" => {
+                    tx.insert_row(Collider {
+                        node: Some(node),
+                        mesh: Some(node),
+                        ..Collider::default()
+                    });
+                }
+                "hull" => {
+                    let form = hull(&points, max_points).ok_or_else(|| {
+                        CommandError::InvalidArguments("the mesh is flat or empty".into())
+                    })?;
+                    let hull_mesh = tx.insert_row(Mesh {
+                        name: Some(format!("{name} Hull")),
+                        polygons: Some(Polygons(Arc::new(EditableMesh {
+                            form,
+                            slots: vec![Slot::default()],
+                        }))),
+                        ..Mesh::default()
+                    });
+                    mishmesh_document::derive_mesh(tx, hull_mesh)?;
+                    let holder = child(tx, Vec3::ZERO, Quat::IDENTITY)?;
+                    tx.set(Node::MESH, holder, Some(hull_mesh))?;
+                    // Hidden (KHR_node_visibility): it's collision geometry, not something to see.
+                    tx.insert_row(NodeVisibility {
+                        node: Some(holder),
+                        visible: false,
+                    });
+                    tx.insert_row(Collider {
+                        node: Some(holder),
+                        mesh: Some(holder),
+                        convex_hull: true,
+                        ..Collider::default()
+                    });
+                }
+                other => {
+                    let shape_kind = match other {
+                        "box" => ShapeKind::Box,
+                        "sphere" => ShapeKind::Sphere,
+                        "capsule" => ShapeKind::Capsule,
+                        "cylinder" => ShapeKind::Cylinder,
+                        _ => {
+                            return Err(CommandError::InvalidArguments(format!(
+                                "unknown shape `{other}`"
+                            )));
+                        }
+                    };
+                    let Some(fit) = fit(&points, shape_kind) else {
+                        return Err(CommandError::InvalidArguments("the mesh is empty".into()));
+                    };
+                    let shape = tx.insert_row(Shape {
+                        name: Some(format!("{name} {other}")),
+                        ..fit.shape
+                    });
+                    // On a child placed to fit, which edit mode's handles and the gizmo adjust.
+                    let holder = child(tx, fit.centre, fit.rotation)?;
+                    tx.insert_row(Collider {
+                        node: Some(holder),
+                        shape: Some(shape),
+                        ..Collider::default()
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::Document;
+
+    fn cloud(rotation: Quat, offset: Vec3, size: Vec3) -> Vec<Vec3> {
+        let mut points = Vec::new();
+        for i in 0..=4 {
+            for j in 0..=4 {
+                for k in 0..=4 {
+                    let unit = Vec3::new(i as f32, j as f32, k as f32) / 4.0 - 0.5;
+                    points.push(rotation * (unit * size) + offset);
+                }
+            }
+        }
+        points
+    }
+
+    #[test]
+    fn boxes_fit_turned_and_offset_points() {
+        let rotation = Quat::from_rotation_z(0.5) * Quat::from_rotation_x(0.3);
+        let offset = Vec3::new(1.0, 2.0, -3.0);
+        let points = cloud(rotation, offset, Vec3::new(4.0, 1.0, 2.0));
+        let fit = fit(&points, ShapeKind::Box).unwrap();
+        assert!(fit.centre.distance(offset) < 1e-3, "{:?}", fit.centre);
+        let mut size = fit.shape.size;
+        size.sort_by(f32::total_cmp);
+        assert!(
+            (size[0] - 1.0).abs() < 1e-3 && (size[2] - 4.0).abs() < 1e-3,
+            "{size:?}"
+        );
+    }
+
+    #[test]
+    fn spheres_capsules_and_cylinders_enclose_their_points() {
+        let points = cloud(
+            Quat::from_rotation_x(1.0),
+            Vec3::X,
+            Vec3::new(1.0, 3.0, 1.0),
+        );
+        for kind in [ShapeKind::Sphere, ShapeKind::Capsule, ShapeKind::Cylinder] {
+            let fit = fit(&points, kind).unwrap();
+            let inverse = fit.rotation.inverse();
+            for &p in &points {
+                let local = inverse * (p - fit.centre);
+                let inside = match kind {
+                    ShapeKind::Sphere => local.length() <= fit.shape.radius + 1e-3,
+                    ShapeKind::Cylinder => {
+                        Vec3::new(local.x, 0.0, local.z).length() <= fit.shape.radius + 1e-3
+                            && local.y.abs() <= fit.shape.height / 2.0 + 1e-3
+                    }
+                    _ => {
+                        let y = local
+                            .y
+                            .clamp(-fit.shape.height / 2.0, fit.shape.height / 2.0);
+                        local.distance(Vec3::new(0.0, y, 0.0)) <= fit.shape.radius + 1e-3
+                    }
+                };
+                assert!(inside, "{kind:?} misses {p:?}");
+            }
+            if kind != ShapeKind::Sphere {
+                // Along the long side: much taller than wide.
+                assert!(
+                    fit.shape.height > fit.shape.radius,
+                    "{kind:?} {:?}",
+                    fit.shape
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn colliders_fit_selected_meshes() {
+        let mut document = Document::new();
+        document.run("mesh.add_uv_sphere", &json!({})).unwrap();
+        let node = *document.selection().last().unwrap();
+        document.run("physics.fit_sphere", &json!({})).unwrap();
+        let read = document.store();
+        let holder = read.rows_by(Node::PARENT, node).next().unwrap();
+        let collider = read.rows_by(Collider::NODE, holder).next().unwrap();
+        let shape = read.get(Collider::SHAPE, collider).unwrap().unwrap();
+        assert!((read.get(Shape::RADIUS, shape).unwrap() - 1.0).abs() < 1e-3);
+        assert!(crate::edit::has_values(read, holder));
+
+        // A hull replaces it, on a hidden child, with at most 32 points.
+        document.run("physics.fit_hull", &json!({})).unwrap();
+        let read = document.store();
+        assert!(read.rows_by(Collider::NODE, node).next().is_none());
+        let child = read.rows_by(Node::PARENT, node).next().unwrap();
+        let collider = read.rows_by(Collider::NODE, child).next().unwrap();
+        assert!(*read.get(Collider::CONVEX_HULL, collider).unwrap());
+        let hull_mesh = read.get(Node::MESH, child).unwrap().unwrap();
+        let form = crate::edit::editable(read, hull_mesh).unwrap();
+        assert!(form.form.point_count() <= 32 && form.form.point_count() >= 4);
+        form.form.validate().unwrap();
+
+        // A capsule replaces the hull, whose child and mesh go.
+        let meshes = document.store().rows::<Mesh>().count();
+        document.run("physics.fit_capsule", &json!({})).unwrap();
+        let read = document.store();
+        assert_eq!(read.rows_by(Node::PARENT, node).count(), 1);
+        assert_eq!(read.rows::<Mesh>().count(), meshes - 1);
+    }
+}

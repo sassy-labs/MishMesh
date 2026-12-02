@@ -1,0 +1,34 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "mishmesh-qt",
+  "version-semver": "0.1.0",
+  "description": "Qt frontend for MishMesh",
+  "dependencies": [
+    {
+      "name": "qtbase",
+      "default-features": false,
+      "features": [
+        "gui",
+        "widgets",
+        "png",
+        "harfbuzz",
+        "freetype",
+        "concurrent"
+      ]
+    },
+    {
+      "name": "qtbase",
+      "default-features": false,
+      "features": [
+        "fontconfig",
+        "xcb",
+        "xcb-xlib",
+        "xkb",
+        "xkbcommon-x11",
+        "xrender"
+      ],
+      "platform": "linux"
+    }
+  ],
+  "builtin-baseline": "817892b0ecbc6af994dd6df999c73faf795adbf2"
+}

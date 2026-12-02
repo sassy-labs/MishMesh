@@ -1,0 +1,20 @@
+[package]
+name = "mishmesh-runtime"
+description = "Command registry, undo stack, system scheduler, selection and tools."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+image.workspace = true
+rapier3d.workspace = true
+serde_json.workspace = true
+glam.workspace = true
+mishmesh-store.workspace = true
+mishmesh-mesh.workspace = true
+mishmesh-document.workspace = true
+mishmesh-gltf.workspace = true
+
+[lints]
+workspace = true

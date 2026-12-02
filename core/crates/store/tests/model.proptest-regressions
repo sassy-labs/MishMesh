@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4af2ee81a121952022c6043b6ecac6c0818df6d11d40389fc177cf075c60dfaa # shrinks to steps = [Transaction { writes: [Insert { derived: true, value: 0 }], commit: false }, Transaction { writes: [Insert { derived: true, value: 0 }], commit: false }]
+cc 42e5791f69181e632ef19c69c45c51c9e8e62b639c66318966eeb30f20dbe501 # shrinks to steps = [Transaction { writes: [Insert { derived: false, value: 0 }], commit: true }, BeginGroup, Transaction { writes: [Insert { derived: false, value: 0 }], commit: true }, Transaction { writes: [Insert { derived: false, value: 0 }], commit: true }, Undo]
+cc 6b6237f7785f1887aa9b66f7e788af62ab971817c9b21672a0d87c606300ac52 # shrinks to steps = [Transaction { writes: [Insert { derived: false, value: 0 }], commit: true }, Transaction { writes: [Insert { derived: false, value: 0 }, SetParent { pick: 3380032807920571424, parent: Some(2161540282148399414) }], commit: true }, Transaction { writes: [SetParent { pick: 2650279311558736520, parent: None }], commit: true }]
+cc 5944e2b9a4574fe825ad644031713ebd1c01b1cb5a8d1cf636561bb1797cb0f4 # shrinks to steps = [Transaction { writes: [Insert { derived: false, value: 0 }], commit: true }, Transaction { writes: [], commit: false }, Transaction { writes: [Insert { derived: false, value: 0 }], commit: true }, Transaction { writes: [SetParent { pick: 10295754520225011242, parent: Some(938877825746989345) }], commit: true }, Transaction { writes: [Delete { derived: false, pick: 6328967309467377511 }], commit: true }]

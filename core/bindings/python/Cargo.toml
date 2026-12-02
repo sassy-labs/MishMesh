@@ -1,0 +1,29 @@
+[package]
+name = "mishmesh-python"
+description = "The `mishmesh` Python module (PyO3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "mishmesh"
+# cdylib: the standalone abi3 wheel. rlib: linked into the Qt app, which embeds the interpreter
+# and registers the module as a built-in (ADR-0008).
+crate-type = ["cdylib", "rlib"]
+# Tested from Python (`tests/`, pytest), where an interpreter is running.
+test = false
+doctest = false
+
+[features]
+# Set for wheel builds (pyproject.toml): don't link libpython, the interpreter provides it.
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { workspace = true, features = ["abi3-py310"] }
+serde_json.workspace = true
+mishmesh-runtime.workspace = true
+mishmesh-store.workspace = true
+
+[lints]
+workspace = true

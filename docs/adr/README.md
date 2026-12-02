@@ -1,0 +1,54 @@
+# Architecture Decision Records
+
+Each ADR records one decision: its context, the options considered, and the consequences. ADRs are
+short and get superseded rather than rewritten. Status is one of
+`Proposed → Accepted → (Superseded by NNNN | Rejected)`.
+
+| ADR | Title | Status | Differs from the original brief? |
+|-----|-------|--------|---------------------------|
+| [0001](0001-rust-core-cpp-qt-frontend.md) | Rust core, C++/Qt Widgets frontend | **Accepted**; C-ABI part superseded by 0011 | Partly: Rust, but no Rust Qt bindings |
+| [0002](0002-repository-layout.md) | Workspace meta-repo with component repositories | Superseded by 0010 | — |
+| [0003](0003-gltf-conventions-are-internal-conventions.md) | glTF conventions are the internal conventions | **Accepted** | — |
+| [0004](0004-custom-columnar-store.md) | Custom columnar store over an off-the-shelf ECS or DB | **Accepted** | — |
+| [0005](0005-transactions-and-commit-journal.md) | Transactions + commit journal + cursors for change tracking | **Accepted** | Refines: both notification modes, with different contracts |
+| [0006](0006-mesh-storage-slot-columns-not-piece-table.md) | Mesh storage: chunked copy-on-write slot columns, not a piece table | **Accepted** | **Yes** |
+| [0007](0007-wgpu-viewport-in-core.md) | wgpu (not Dawn) viewport inside the core | **Accepted** | Partly: wgpu rather than Dawn |
+| [0008](0008-python-and-pyside6-extensions.md) | Python: standalone `mishmesh` module plus PySide6 UI extensions | **Accepted** | — |
+| [0009](0009-qt-frontend-toolchain.md) | Qt frontend toolchain: Qt 6 Widgets from vcpkg | **Accepted** | Consequence: we build our own PySide6 |
+| [0010](0010-single-repository.md) | Single repository | **Accepted** | Reverses the separate UI/core repos (SwiftUI dropped) |
+| [0011](0011-bindings-as-leaf-crates-cxx-for-qt.md) | Bindings are leaf crates; the Qt frontend uses cxx | **Accepted** | — |
+| [0012](0012-gltf-io.md) | glTF I/O: own serde model, extension passthrough, bytes in and out | **Accepted** | — |
+| [0013](0013-polygon-form-per-mesh-value.md) | The polygon form is a per-mesh value; derive writes ordinary primitives | **Accepted** | — |
+| [0014](0014-reflection-and-the-python-surface.md) | Columns reflect to dynamic values; Python reads tables and writes through commands | **Accepted** | — |
+| [0015](0015-tables-defined-at-run-time.md) | Tables defined at run time, typed, saved in `MISHMESH_tables` | **Accepted** | — |
+| [0016](0016-animation-pose-layer-and-keying.md) | Animation plays into a derived pose layer; keys are inserted explicitly | **Accepted** | — |
+| [0017](0017-gltf-extensions-typed-and-decoded.md) | Supported glTF extensions get typed data; compression is decoded on open | **Accepted** | — |
+| [0018](0018-material-extensions-pipeline-variants-and-property-pointers.md) | Material extensions render through pipeline variants; animation pointers pose any property | **Accepted** | — |
+| [0019](0019-interactivity-preserved-not-run.md) | KHR_interactivity is kept as it came, not run (yet) | **Accepted** | — |
+| [0020](0020-inspector-from-reflection-outliner-components-content-browser.md) | An inspector built from reflection; components in the outliner; a content browser | **Accepted** | — |
+| [0021](0021-viewport-navigation-orthographic-and-camera-views.md) | Viewport navigation: orthographic views, a navigation cube, looking through cameras | Proposed | — |
+| [0022](0022-flat-theme-over-fusion.md) | A flat theme of our own over Qt's Fusion style | Proposed | — |
+| [0023](0023-uv-editor-islands-and-baking.md) | A UV editor in the viewport: islands, moving them, packing and rebaking | Proposed | — |
+| [0024](0024-scenes-nodes-in-assets-and-variant-mapping.md) | Scenes and nodes in the asset browser; mapping material variants per mesh | Proposed | — |
+| [0025](0025-animation-panel-dope-sheet.md) | An animation panel: a dope sheet of the active animation's channels | Accepted | — |
+| [0026](0026-assets-between-documents-and-windows.md) | Assets move between documents as small glTF packages; several windows | Proposed | — |
+| [0027](0027-light-and-camera-values-in-the-viewport.md) | Light and camera values drawn and edited in the viewport | Proposed | — |
+| [0028](0028-baking-ambient-occlusion-and-thickness.md) | Ambient occlusion and thickness baked by CPU ray tracing | Proposed | — |
+| [0029](0029-physics-rigid-bodies-and-simulation.md) | Physics: glTF's rigid body extensions as data, simulated with Rapier | Proposed | — |
+| [0030](0030-modelling-brushes-skinning-and-morph-editing.md) | Modelling, brushes, skinning and morph targets on the polygon form | Proposed | — |
+| [0031](0031-viewport-tool-shelf.md) | A tool shelf down the viewport's left side | Proposed | — |
+| [0032](0032-knife-and-bisect.md) | Slicing: the knife and bisect | Proposed | — |
+
+## Template
+
+```markdown
+# NNNN — Title
+
+- Status: Proposed
+- Date: YYYY-MM-DD
+
+## Context
+## Decision
+## Alternatives considered
+## Consequences
+```
