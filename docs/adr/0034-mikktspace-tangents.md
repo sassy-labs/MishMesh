@@ -1,6 +1,6 @@
 # 0034 — MikkTSpace tangents: drawn when missing, written on export
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 
 ## Context

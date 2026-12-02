@@ -39,7 +39,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0031](0031-viewport-tool-shelf.md) | A tool shelf down the viewport's left side | Proposed | — |
 | [0032](0032-knife-and-bisect.md) | Slicing: the knife and bisect | Proposed | — |
 | [0033](0033-ktx2-textures-on-export.md) | KTX2 textures on export, encoded with imgio | **Accepted** | — |
-| [0034](0034-mikktspace-tangents.md) | MikkTSpace tangents: drawn when missing, written on export | Proposed | — |
+| [0034](0034-mikktspace-tangents.md) | MikkTSpace tangents: drawn when missing, written on export | **Accepted** | — |
 
 ## Template
 
