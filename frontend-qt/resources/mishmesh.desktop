@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MishMesh
+Comment=glTF-native editor and modeller for real-time 3D
+Exec=MishMesh %F
+Icon=mishmesh
+Categories=Graphics;3DGraphics;
+MimeType=model/gltf-binary;model/gltf+json;

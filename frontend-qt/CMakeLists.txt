@@ -19,7 +19,11 @@ if(NOT DEFINED VCPKG_TARGET_TRIPLET AND NOT CMAKE_HOST_WIN32)
     set(VCPKG_HOST_TRIPLET "${_mishmesh_triplet}" CACHE STRING "vcpkg host triplet")
 endif()
 
-project(MishMeshQt VERSION 0.1.0 LANGUAGES C CXX)
+# The app's version: MAJOR.MINOR from the repository's VERSION file, and the patch number CI counts
+# up for each release (ADR-0033); local builds are .0.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" MISHMESH_VERSION_MAJOR_MINOR LIMIT_COUNT 1)
+set(MISHMESH_VERSION_PATCH 0 CACHE STRING "The release's patch number")
+project(MishMeshQt VERSION ${MISHMESH_VERSION_MAJOR_MINOR}.${MISHMESH_VERSION_PATCH} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -150,7 +154,10 @@ set_target_properties(mishmesh-qt PROPERTIES
     MACOSX_BUNDLE_ICON_FILE MishMesh.icns
     MACOSX_BUNDLE_BUNDLE_NAME MishMesh
     WIN32_EXECUTABLE ON
+    MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+    MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
 )
+target_compile_definitions(mishmesh-qt PRIVATE MISHMESH_VERSION="${PROJECT_VERSION}")
 target_link_libraries(mishmesh-qt PRIVATE Qt6::Widgets Qt6::Svg mishmesh_core)
 if(APPLE)
     enable_language(OBJCXX)

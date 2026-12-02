@@ -15,6 +15,7 @@ int main(int argc, char* argv[])
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("MishMesh"));
     QApplication::setOrganizationName(QStringLiteral("MishMesh"));
+    QApplication::setApplicationVersion(QStringLiteral(MISHMESH_VERSION));
     theme::apply(app);
     // The Dock takes the bundle's icon on macOS; other platforms show this one.
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/MishMesh.png")));

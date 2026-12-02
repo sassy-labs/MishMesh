@@ -487,7 +487,8 @@ void MainWindow::buildMenus()
     auto* help = menuBar()->addMenu(tr("&Help"));
     auto* about = help->addAction(tr("&About MishMesh"), this, [this] {
         QMessageBox::about(this, tr("About MishMesh"),
-                           tr("MishMesh\nCore %1").arg(mishmesh::toQString(mishmesh::version_string())));
+                           tr("MishMesh %1\nCore %2")
+                               .arg(QApplication::applicationVersion(), mishmesh::toQString(mishmesh::version_string())));
     });
     about->setMenuRole(QAction::AboutRole);
 }

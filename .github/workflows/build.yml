@@ -8,10 +8,38 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Python prints UTF-8 on Windows too (sample names aren't all in the console's code page).
+  PYTHONUTF8: "1"
   # No debug info: Linux runners otherwise run out of disk linking the test binaries.
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
+  # The next release's version (ADR-0033): MAJOR.MINOR from VERSION, the patch one more than the
+  # highest published vMAJOR.MINOR.N tag.
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      patch: ${{ steps.version.outputs.patch }}
+      previous: ${{ steps.version.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: version
+        run: |
+          minor=$(tr -d '[:space:]' < VERSION)
+          last=$(git tag -l "v$minor.*" | sed "s/^v$minor\.//" | grep -E '^[0-9]+$' | sort -n | tail -1)
+          patch=$(( ${last:--1} + 1 ))
+          previous=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml | head -1)
+          case "$cargo" in "$minor".*) ;; *) echo "::error::core/Cargo.toml's version $cargo doesn't match VERSION $minor"; exit 1 ;; esac
+          echo "version=$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "patch=$patch" >> "$GITHUB_OUTPUT"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "Next release: v$minor.$patch (previous: ${previous:-none})"
+
   # The Rust core on its own: every crate and binding builds, and the tests pass.
   core:
     name: Core (${{ matrix.os }})
@@ -50,6 +78,7 @@ jobs:
   # The Qt app: vcpkg builds Qt (cached between runs), Corrosion builds the core and the cxx bridge.
   app:
     name: App (${{ matrix.os }})
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -116,7 +145,7 @@ jobs:
         run: echo "count=$(find vcpkg-cache -type f | wc -l)" >> "$GITHUB_OUTPUT"
 
       - name: Configure
-        run: cmake --preset release -S frontend-qt -DPython3_EXECUTABLE="${{ env.pythonLocation }}/${{ runner.os == 'Windows' && 'python.exe' || 'bin/python3' }}"
+        run: cmake --preset release -S frontend-qt -DMISHMESH_VERSION_PATCH=${{ needs.version.outputs.patch }} -DPython3_EXECUTABLE="${{ env.pythonLocation }}/${{ runner.os == 'Windows' && 'python.exe' || 'bin/python3' }}"
       # Saved as a new cache entry only when vcpkg built (and so archived) something new.
       - name: New vcpkg packages?
         id: vcpkg-new
@@ -135,6 +164,24 @@ jobs:
       - name: Build
         run: cmake --build frontend-qt/build/release
 
+      # Release packages, from main (or a commit whose message says [package]): a second build without the embedded Python, whose
+      # runtime isn't bundled yet (ADR-0033).
+      - name: Package
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
+        shell: bash
+        run: |
+          cmake --preset release -S frontend-qt -B frontend-qt/build/package -DMISHMESH_PYTHON=OFF \
+            -DMISHMESH_VERSION_PATCH=${{ needs.version.outputs.patch }}
+          cmake --build frontend-qt/build/package
+          scripts/package.sh frontend-qt/build/package ${{ needs.version.outputs.version }} dist
+      - name: Upload package
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
       - name: vcpkg logs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -144,3 +191,46 @@ jobs:
             vcpkg/buildtrees/*/*.log
             frontend-qt/build/release/vcpkg-manifest-install.log
           if-no-files-found: ignore
+
+  # One draft release, replaced on every push to main: the three packages and the commits since
+  # the last published release. Publishing it creates the tag.
+  release:
+    name: Draft release
+    needs: [version, core, app]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: draft-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.version.outputs.version }}
+      PREVIOUS: ${{ needs.version.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Notes
+        run: |
+          {
+            echo "Built from $(git rev-parse --short HEAD)."
+            echo
+            echo "## Changes${PREVIOUS:+ since $PREVIOUS}"
+            echo
+            git log --no-merges --format='- %s' ${PREVIOUS:+$PREVIOUS..}HEAD
+            echo
+            echo "macOS and Windows builds are unsigned; these builds have no Python console yet."
+          } > notes.md
+          cat notes.md
+      - name: Replace the draft
+        run: |
+          gh release list --json tagName,isDraft -q '.[] | select(.isDraft) | .tagName' |
+            while read -r draft; do gh release delete "$draft" --yes; done
+          gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" \
+            --title "MishMesh ${TAG#v}" --notes-file notes.md
