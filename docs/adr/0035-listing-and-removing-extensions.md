@@ -1,6 +1,6 @@
 # 0035 — Listing and removing glTF extensions
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 
 ## Context

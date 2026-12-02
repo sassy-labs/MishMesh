@@ -40,7 +40,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0032](0032-knife-and-bisect.md) | Slicing: the knife and bisect | Proposed | — |
 | [0033](0033-ktx2-textures-on-export.md) | KTX2 textures on export, encoded with imgio | **Accepted** | — |
 | [0034](0034-mikktspace-tangents.md) | MikkTSpace tangents: drawn when missing, written on export | **Accepted** | — |
-| [0035](0035-listing-and-removing-extensions.md) | Listing and removing glTF extensions | Proposed | — |
+| [0035](0035-listing-and-removing-extensions.md) | Listing and removing glTF extensions | **Accepted** | — |
 
 ## Template
 
