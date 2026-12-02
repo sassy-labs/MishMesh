@@ -52,3 +52,44 @@ dynamic-topology sculpt brush.
 
 The graph view's tangent handles, an auto-key toggle and collision on a physics trigger's events
 follow the editor's own plans (ADR-0025, ADR-0029).
+
+## Gaps against Gestaltor, 2026-12-02
+
+Compared with UX3D Gestaltor's operations (`OpenGL-Renderer/Tools/tools/operations`) and editor UI.
+Gestaltor reads fewer extensions than MishMesh (all but its draft `KHR_audio` are covered here),
+so the gaps are mostly operations on glTF data. Found by searching the code; items marked
+*verify* may already exist under another name. In order:
+
+**Extension and core-spec completeness**
+
+1. **Writing `KHR_texture_basisu`**: KTX2 images are decoded to PNG on open and saved
+   uncompressed, so the extension is lost on a round trip. Encode KTX2 (and WebP for
+   `EXT_texture_webp`) per image or on export.
+2. **MikkTSpace tangents**: a command that bakes `TANGENT`; *verify* that normal-mapped meshes
+   without tangents render as the spec expects.
+3. **Removing extensions**: strip one extension, or every kept unknown one, keeping
+   `extensionsUsed`/`extensionsRequired` in step.
+4. **Image and buffer storage**: per image, embedded data URI, external file or GLB buffer view,
+   instead of only by the file's extension.
+5. **Removing unused objects**: orphaned materials, textures, images, samplers, accessors and
+   nodes (*verify* whether export already drops them).
+6. **Sparse accessors on export**: written dense today; re-sparsify morph targets.
+7. **Generating texture coordinates**: projection or unwrap, and deleting an attribute.
+8. **`KHR_audio_emitter`**: stays deferred until ratified (see above).
+
+**Editing glTF's objects**
+
+9. **Duplicate** nodes: shallow, deep, and linked (Shift+D / Alt+D, Cmd+D).
+10. **Copy, Cut and Paste** of nodes and objects.
+11. **File → Import…**: a model, material, texture, image or XMP packet into the open document.
+12. **Restructuring meshes**: join meshes, join primitives, split primitives into meshes, replace a
+    material everywhere it's used.
+13. **Node transforms**: apply a node's transform to its geometry; store it as TRS or a matrix.
+14. **Cameras**: a camera from the current view, and Add → Camera.
+15. **Animation**: remove redundant keys, retarget a skinned animation to another skeleton.
+16. **Partial export**: the selection only, or one accessor or image to a file.
+17. **Validation panel**: the Khronos validator's report in the app, not only in tests.
+
+**Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
+image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);
+ACES tone mapping, exposure and background colour in the viewport; USDZ export.
