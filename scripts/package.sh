@@ -58,7 +58,7 @@ Linux)
     (cd "$OUT" && "$TOOLS/linuxdeploy-x86_64.AppImage" --appdir "$APPDIR" \
         --executable "$BUILD/MishMesh" \
         --desktop-file "$REPO/frontend-qt/resources/mishmesh.desktop" \
-        --icon-file "$REPO/frontend-qt/resources/MishMesh.png" --icon-filename mishmesh \
+        --icon-file "$REPO/frontend-qt/resources/MishMesh-512.png" --icon-filename mishmesh \
         --plugin qt --output appimage)
     mv "$OUT"/MishMesh-*.AppImage "$OUT/MishMesh-$VERSION-linux-x86_64.AppImage"
     ;;

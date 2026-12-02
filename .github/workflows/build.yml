@@ -166,14 +166,16 @@ jobs:
 
       # Release packages, from main (or a commit whose message says [package]): a second build without the embedded Python, whose
       # runtime isn't bundled yet (ADR-0033).
-      - name: Package
+      - name: Release build
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
+        # Not bash for the build: on Windows, Git's /usr/bin/link would shadow MSVC's link.exe.
+        run: |
+          cmake --preset release -S frontend-qt -B frontend-qt/build/package -DMISHMESH_PYTHON=OFF -DMISHMESH_VERSION_PATCH=${{ needs.version.outputs.patch }}
+          cmake --build frontend-qt/build/package
+      - name: Bundle
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         shell: bash
-        run: |
-          cmake --preset release -S frontend-qt -B frontend-qt/build/package -DMISHMESH_PYTHON=OFF \
-            -DMISHMESH_VERSION_PATCH=${{ needs.version.outputs.patch }}
-          cmake --build frontend-qt/build/package
-          scripts/package.sh frontend-qt/build/package ${{ needs.version.outputs.version }} dist
+        run: scripts/package.sh frontend-qt/build/package ${{ needs.version.outputs.version }} dist
       - name: Upload package
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         uses: actions/upload-artifact@v4

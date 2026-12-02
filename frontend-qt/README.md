@@ -57,7 +57,7 @@ besides the extensions and flags it can take. Under a mesh's primitives, Materia
 each variant with the material every primitive shows in it ("Its Own" keeps the primitive's), an
 eye button to show the variant in the viewports, and New Variant.
 
-The app icon (`resources/MishMesh.icns`, and `MishMesh.png` for other platforms) is drawn by
+The app icon (`resources/MishMesh.icns`, and `MishMesh.png` for other platforms, `MishMesh-512.png` for the Linux AppImage) is drawn by
 `resources/draw-icon.swift`.
 
 The toolbar also carries the menus' tools: in object mode the Add menu and Delete, in edit mode
