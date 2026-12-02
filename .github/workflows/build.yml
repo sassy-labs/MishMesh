@@ -1,0 +1,116 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The Rust core on its own: every crate and binding builds, and the tests pass.
+  core:
+    name: Core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Build
+        run: cargo build --manifest-path core/Cargo.toml --workspace --all-targets --locked
+      - name: Test
+        run: cargo test --manifest-path core/Cargo.toml --workspace --locked
+
+  # The Qt app: vcpkg builds Qt (cached between runs), Corrosion builds the core and the cxx bridge.
+  app:
+    name: App (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_CACHE: ${{ github.workspace }}/vcpkg-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build autoconf autoconf-archive automake libtool bison flex gperf \
+            pkg-config '^libxcb.*-dev' libx11-xcb-dev libx11-dev libxext-dev libxi-dev libxrender-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libglu1-mesa-dev libegl1-mesa-dev libgl1-mesa-dev \
+            libltdl-dev
+      - name: macOS packages
+        if: runner.os == 'macOS'
+        run: brew install ninja autoconf autoconf-archive automake libtool
+      - name: MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: app
+          cache-targets: false
+
+      # vcpkg at the manifest's baseline, so the versions it picks match a local checkout's.
+      - name: vcpkg
+        shell: bash
+        run: |
+          baseline=$(python -c "import json; print(json.load(open('frontend-qt/vcpkg.json'))['builtin-baseline'])")
+          git clone --filter=tree:0 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout "$baseline"
+          if [ "$RUNNER_OS" = Windows ]; then "$VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics; else "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics; fi
+          mkdir -p "$VCPKG_CACHE"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$VCPKG_CACHE,readwrite" >> "$GITHUB_ENV"
+      # Built packages are saved even when the app fails to build: Qt takes most of an hour.
+      - name: Restore vcpkg packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-
+
+      - name: Configure
+        run: cmake --preset release -S frontend-qt -DPython3_EXECUTABLE="${{ env.pythonLocation }}/${{ runner.os == 'Windows' && 'python.exe' || 'bin/python3' }}"
+      - name: Save vcpkg packages
+        if: always() && steps.vcpkg-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
+      - name: Build
+        run: cmake --build frontend-qt/build/release
+
+      - name: vcpkg logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcpkg-logs-${{ runner.os }}
+          path: |
+            vcpkg/buildtrees/*/*.log
+            frontend-qt/build/release/vcpkg-manifest-install.log
+          if-no-files-found: ignore
