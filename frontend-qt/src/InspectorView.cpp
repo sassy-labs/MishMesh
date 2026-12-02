@@ -243,7 +243,9 @@ void InspectorView::refresh()
         rust::Str(m_table.toStdString()), m_row));
     QJsonArray sections;
     for (const QJsonValue& section : QJsonDocument::fromJson(json.toUtf8()).array()) {
-        if (m_selfOnly && section[QStringLiteral("kind")].toString() != QLatin1String("self"))
+        // The document's extensions go with the asset's own fields.
+        if (m_selfOnly && section[QStringLiteral("kind")].toString() != QLatin1String("self")
+            && section[QStringLiteral("kind")].toString() != QLatin1String("extensions"))
             continue;
         if (m_withSelf || section[QStringLiteral("kind")].toString() != QLatin1String("self"))
             sections.append(section);
@@ -265,7 +267,8 @@ void InspectorView::refresh()
                 + QLatin1Char(',');
         structure += QString::number(section[QStringLiteral("addable")].toArray().size());
         // The variants section has no fields of its own: any change to it rebuilds.
-        if (section[QStringLiteral("kind")].toString() == QLatin1String("variants"))
+        if (section[QStringLiteral("kind")].toString() == QLatin1String("variants")
+            || section[QStringLiteral("kind")].toString() == QLatin1String("extensions"))
             structure += QString::fromUtf8(QJsonDocument(section.toObject()).toJson(QJsonDocument::Compact));
         // Nor has the morph targets', but weights change while a slider drags: those don't.
         if (section[QStringLiteral("kind")].toString() == QLatin1String("morphs")) {
@@ -484,8 +487,10 @@ QWidget* InspectorView::section(const QJsonObject& section)
     }
     layout->addWidget(header);
 
-    if (kind == QLatin1String("variants") || kind == QLatin1String("morphs")) {
-        QWidget* body = kind == QLatin1String("morphs") ? morphs(section, indent, box) : variants(section, indent, box);
+    if (kind == QLatin1String("variants") || kind == QLatin1String("morphs") || kind == QLatin1String("extensions")) {
+        QWidget* body = kind == QLatin1String("morphs")       ? morphs(section, indent, box)
+                        : kind == QLatin1String("extensions") ? extensions(section, indent, box)
+                                                              : variants(section, indent, box);
         const QString variantsKey = collapseKey + QLatin1Char('/') + kind;
         arrow->setChecked(!m_collapsed[variantsKey]);
         showOpen(arrow->isChecked());
@@ -876,6 +881,56 @@ QWidget* InspectorView::editor(const QJsonObject& section, const QJsonObject& fi
                                   : QString::fromUtf8(QJsonDocument(QJsonArray{v}).toJson(QJsonDocument::Compact)).mid(1).chopped(1));
     });
     return label;
+}
+
+QWidget* InspectorView::extensions(const QJsonObject& section, int indent, QWidget* parent)
+{
+    using namespace inspectorstyle;
+    const QJsonArray extensions = section[QStringLiteral("extensions")].toArray();
+    auto* body = new QWidget(parent);
+    auto* layout = new QVBoxLayout(body);
+    layout->setContentsMargins(indent, 2, Margin, 10);
+    layout->setSpacing(2);
+    if (extensions.isEmpty()) {
+        auto* text = new QLabel(tr("Core glTF only: the document uses no extensions."), body);
+        text->setWordWrap(true);
+        text->setForegroundRole(QPalette::PlaceholderText);
+        layout->addWidget(text);
+    }
+    for (const QJsonValue& extension : extensions) {
+        const QString name = extension[QStringLiteral("name")].toString();
+        auto* row = new QWidget(body);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(6);
+        auto* label = new QLabel(name, row);
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        label->setToolTip(extension[QStringLiteral("supported")].toBool()
+                              ? tr("Supported: MishMesh reads, shows and writes it")
+                              : tr("Not implemented: kept as it came and written back"));
+        rowLayout->addWidget(label, 1);
+        if (extension[QStringLiteral("required")].toBool()) {
+            auto* required = new QLabel(tr("Required"), row);
+            required->setForegroundRole(QPalette::PlaceholderText);
+            required->setToolTip(tr("Listed in extensionsRequired: viewers without it can't show the file"));
+            rowLayout->addWidget(required);
+        }
+        auto* remove = new QToolButton(row);
+        flat(remove);
+        remove->setIconSize(QSize(13, 13));
+        if (const QIcon icon = symbol(QStringLiteral("minus.circle")); !icon.isNull())
+            remove->setIcon(icon);
+        else
+            remove->setText(QStringLiteral("✕"));
+        remove->setToolTip(tr("Remove %1: %2").arg(name, extension[QStringLiteral("effect")].toString()));
+        connect(remove, &QToolButton::clicked, this, [this, name] {
+            finishInteraction();
+            m_controller.run(QStringLiteral("document.remove_extension"), {{"extension", name}});
+        });
+        rowLayout->addWidget(remove);
+        layout->addWidget(row);
+    }
+    return body;
 }
 
 QWidget* InspectorView::variants(const QJsonObject& section, int indent, QWidget* parent)

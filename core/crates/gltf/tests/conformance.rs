@@ -13,6 +13,8 @@
 //! Then export compressed (ADR-0018): lossless meshopt must validate and re-open to the same
 //! `.glb`; quantized meshopt and Draco must validate and re-open. So must KTX2 textures without a
 //! fallback (ADR-0033) and generated MikkTSpace tangents (ADR-0034).
+//! The extensions the document lists as in use must be the ones export writes, and removing each
+//! one (ADR-0035) must leave a valid file without it, and undo to the same document.
 //! Warnings the export adds beyond the original's are reported but don't fail the test.
 
 mod common;
@@ -23,7 +25,7 @@ use std::process::Command;
 
 use mishmesh_gltf::{
     Compression, ExportOptions, Ktx2Mode, Quantization, TextureCompression, export_glb,
-    export_glb_with, export_gltf, import,
+    export_glb_with, export_gltf, extensions_in_use, import, is_own_extension, remove_extension,
 };
 use mishmesh_store::Store;
 use serde::Deserialize;
@@ -132,6 +134,11 @@ fn percent_decode(uri: &str) -> String {
 }
 
 /// Runs every check on one model; returns the problems found and the warnings the export added.
+fn glb_json(glb: &[u8]) -> serde_json::Value {
+    let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    serde_json::from_slice(&glb[20..20 + length]).unwrap()
+}
+
 fn check(sample: &Sample, samples: &Path, out: &Path) -> (Vec<String>, BTreeSet<String>) {
     let mut problems = Vec::new();
     let original_file = samples.join(&sample.file);
@@ -189,6 +196,74 @@ fn check(sample: &Sample, samples: &Path, out: &Path) -> (Vec<String>, BTreeSet<
         }
         Err(error) => problems.push(format!(".glb re-import: {error}")),
     }
+
+    // Extensions in use: as export lists them, and each one removable.
+    let json = glb_json(&glb);
+    let listed = |key: &str| -> BTreeSet<String> {
+        json[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.as_str())
+            .filter(|e| !is_own_extension(e))
+            .map(str::to_owned)
+            .collect()
+    };
+    let in_use = extensions_in_use(&first);
+    let names: BTreeSet<String> = in_use.iter().map(|u| u.name.clone()).collect();
+    let required: BTreeSet<String> = in_use
+        .iter()
+        .filter(|u| u.required)
+        .map(|u| u.name.clone())
+        .collect();
+    if names != listed("extensionsUsed") || required != listed("extensionsRequired") {
+        problems.push(format!(
+            "extensions in use {names:?} (required {required:?}), export lists {:?} (required {:?})",
+            listed("extensionsUsed"),
+            listed("extensionsRequired")
+        ));
+    }
+    let mut store = first;
+    for name in &names {
+        let mut tx = store.begin("Remove Extension");
+        let changed = remove_extension(&mut tx, name).unwrap();
+        tx.commit();
+        if !changed {
+            problems.push(format!("removing {name} changed nothing"));
+            continue;
+        }
+        let bytes = export_glb(&store);
+        let text = String::from_utf8_lossy(
+            &bytes[20..20 + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize],
+        )
+        .into_owned();
+        if text.contains(&format!("\"{name}\"")) {
+            problems.push(format!("removing {name} left it in the file"));
+        }
+        if extensions_in_use(&store).iter().any(|u| &u.name == name) {
+            problems.push(format!("removing {name} left it in use"));
+        }
+        let file = directory.join(format!("removed-{name}.glb"));
+        std::fs::write(&file, &bytes).unwrap();
+        let report = validate(&file);
+        if report.errors > 0 {
+            problems.push(format!(
+                "without {name}: {} errors: {}",
+                report.errors,
+                describe(&report)
+            ));
+        }
+        if let Err(error) = load(&file) {
+            problems.push(format!("without {name}, re-import: {error}"));
+        }
+        store.undo();
+        if export_glb(&store) != glb {
+            problems.push(format!(
+                "undoing the removal of {name} doesn't give back the document"
+            ));
+        }
+    }
+    let first = store;
 
     // Compressed .glb files.
     let mut compressed_warnings = BTreeSet::new();

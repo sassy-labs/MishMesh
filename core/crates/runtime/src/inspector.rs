@@ -87,6 +87,8 @@ fn hidden(info: &TableInfo<'_>, column: u16) -> bool {
     name == "order"
         || name.ends_with("extras")
         || name.ends_with("extensions")
+        // The asset's extension lists: its extensions section lists every extension in use.
+        || name.starts_with("extensions_")
         || info.indexes.iter().any(|index| index.column() == column)
 }
 
@@ -515,6 +517,7 @@ pub fn inspect(read: &impl Read, table: &str, row: u64) -> Value {
     }
     if info.name == "Asset" {
         can_add.push(json!({ "table": "MaterialVariant", "label": "Material Variant", "new": {} }));
+        sections.push(crate::extensions::section(read, packed(row)));
     }
     sections[0]["addable"] = Value::Array(can_add);
     Value::Array(sections)

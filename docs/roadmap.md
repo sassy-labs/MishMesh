@@ -76,6 +76,9 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
    deltas are still open.*
 3. **Removing extensions**: strip one extension, or every kept unknown one, keeping
    `extensionsUsed`/`extensionsRequired` in step.
+   *2026-12-02 (ADR-0035, Proposed): the document's Properties list every extension in use,
+   each with a remove button (`document.remove_extension`). Supported extensions lose their
+   typed data as a viewer without them would see it; unknown ones lose their JSON everywhere.*
 4. **Image and buffer storage**: per image, embedded data URI, external file or GLB buffer view,
    instead of only by the file's extension.
 5. **Removing unused objects**: orphaned materials, textures, images, samplers, accessors and

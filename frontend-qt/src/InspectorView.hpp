@@ -63,6 +63,8 @@ private:
     // A mesh's Material Variants section's body: for each variant, the material each primitive
     // shows in it, and the variant shown in the viewports.
     QWidget* variants(const QJsonObject& section, int indent, QWidget* parent);
+    // The document's glTF extensions, each with a button that removes it (ADR-0035).
+    QWidget* extensions(const QJsonObject& section, int indent, QWidget* parent);
     // A mesh's morph targets: each with its name, default weight, editing its shape, removing it;
     // and adding one (empty, from the mix, from other selected meshes).
     QWidget* morphs(const QJsonObject& section, int indent, QWidget* parent);

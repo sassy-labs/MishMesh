@@ -27,6 +27,7 @@ mod commands;
 mod document;
 pub mod drop;
 pub mod edit;
+pub mod extensions;
 pub mod files;
 pub mod fitting;
 pub mod images;
@@ -57,6 +58,9 @@ pub use command::{
 };
 pub use document::{Changes, Document};
 /// Export options (ADR-0018), for File → Export….
-pub use mishmesh_gltf::{Compression, ExportOptions, Ktx2Mode, Quantization, TextureCompression};
+pub use mishmesh_gltf::{
+    Compression, ExportOptions, ExtensionUse, Ktx2Mode, Quantization, TextureCompression,
+    extensions_in_use,
+};
 pub use selection::SelectMode;
 pub use session::{OutlinerKind, OutlinerRow, SelectedNode};

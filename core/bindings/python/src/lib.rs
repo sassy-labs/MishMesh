@@ -342,6 +342,18 @@ impl PyDocument {
             .collect()
     }
 
+    /// The glTF extensions the document uses, as export lists them (MishMesh's own left out):
+    /// dicts with `name`, `required` and `supported`. Remove one with
+    /// `run("document.remove_extension", extension=name)`.
+    fn extensions(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let document = self.document.borrow();
+        let list: Vec<Value> = mishmesh_runtime::extensions_in_use(document.store())
+            .into_iter()
+            .map(|e| serde_json::json!({ "name": e.name, "required": e.required, "supported": e.supported }))
+            .collect();
+        json_to_py(py, &Value::Array(list))
+    }
+
     /// Whether a command can run now.
     fn can_run(&mut self, id: &str) -> bool {
         self.sync_scripts();

@@ -88,7 +88,11 @@ pub fn corner_tangents(
         let [x, y, z, w] = corners[corner];
         if x * x + y * y + z * z < 1e-12 {
             let [nx, ny, nz] = normals[vertex as usize];
-            let axis = if nx.abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            let axis = if nx.abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
             let along = axis[0] * nx + axis[1] * ny + axis[2] * nz;
             let length = (nx * nx + ny * ny + nz * nz).max(1e-12);
             let t = [0, 1, 2].map(|i| axis[i] - [nx, ny, nz][i] * along / length);
@@ -165,8 +169,11 @@ pub fn split(vertex_count: usize, triangles: &[[u32; 3]], corners: &[[f32; 4]]) 
 mod tests {
     use super::*;
 
+    /// Positions, normals, texture coordinates and triangles.
+    type Mesh = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<[u32; 3]>);
+
     /// A unit quad in the XY plane facing +Z, UVs running with X and Y.
-    fn quad(mirror: bool) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<[u32; 3]>) {
+    fn quad(mirror: bool) -> Mesh {
         let positions = vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
         let u = |x: f32| if mirror { 1.0 - x } else { x };
         let uvs = positions.iter().map(|p| [u(p[0]), p[1]]).collect();
