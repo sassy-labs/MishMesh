@@ -1,6 +1,6 @@
 # 0033 — KTX2 textures on export, encoded with imgio
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 
 ## Context

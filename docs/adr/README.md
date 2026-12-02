@@ -38,7 +38,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0030](0030-modelling-brushes-skinning-and-morph-editing.md) | Modelling, brushes, skinning and morph targets on the polygon form | Proposed | — |
 | [0031](0031-viewport-tool-shelf.md) | A tool shelf down the viewport's left side | Proposed | — |
 | [0032](0032-knife-and-bisect.md) | Slicing: the knife and bisect | Proposed | — |
-| [0033](0033-ktx2-textures-on-export.md) | KTX2 textures on export, encoded with imgio | Proposed | — |
+| [0033](0033-ktx2-textures-on-export.md) | KTX2 textures on export, encoded with imgio | **Accepted** | — |
 
 ## Template
 
