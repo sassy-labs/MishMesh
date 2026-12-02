@@ -11,8 +11,10 @@
 #include <QToolButton>
 #include <QWidget>
 
+#include "SymbolIcon.hpp"
+
 // How the properties panel looks, shared by the inspector and the node's transform: one column of
-// right-aligned labels and SF Symbols for icons; the controls' look comes from the theme
+// right-aligned labels and SF Symbols for icons (or their stand-ins off macOS); the controls' look comes from the theme
 // (Theme.hpp).
 namespace inspectorstyle {
 
@@ -22,10 +24,17 @@ inline constexpr int LabelWidth = 92;
 inline constexpr int Margin = 12;
 inline constexpr int NestedIndent = 14;
 
-// An SF Symbol (macOS), or a null icon where the platform has none.
+// An SF Symbol on macOS; elsewhere, or for a symbol this macOS lacks, the bundled stand-in
+// (SymbolIcon.hpp). Null if neither exists. MISHMESH_BUNDLED_SYMBOLS=1 shows the stand-ins on
+// macOS too, to check them without another machine.
 inline QIcon symbol(const QString& name)
 {
-    return QIcon::fromTheme(name);
+#ifdef Q_OS_MACOS
+    static const bool bundled = qEnvironmentVariableIsSet("MISHMESH_BUNDLED_SYMBOLS");
+    if (QIcon icon = bundled ? QIcon() : QIcon::fromTheme(name); !icon.isNull())
+        return icon;
+#endif
+    return symbolicon::icon(name);
 }
 
 // The symbol for an object of `table` (a mesh, material, camera, ...), shared by the outliner and

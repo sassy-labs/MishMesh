@@ -1,4 +1,5 @@
 #include "StatusPanel.hpp"
+#include "InspectorStyle.hpp"
 
 #include "DocumentController.hpp"
 
@@ -40,7 +41,7 @@ StatusPanel::StatusPanel(DocumentController& controller, QWidget* parent)
     m_cancel->setAutoRaise(true);
     m_cancel->setIconSize(QSize(IconSize, IconSize));
     m_cancel->setFixedSize(20, 20);
-    if (const QIcon icon = QIcon::fromTheme(QStringLiteral("xmark.circle.fill")); !icon.isNull())
+    if (const QIcon icon = inspectorstyle::symbol(QStringLiteral("xmark.circle.fill")); !icon.isNull())
         m_cancel->setIcon(icon);
     else
         m_cancel->setText(QStringLiteral("×"));
@@ -197,7 +198,7 @@ void StatusPanel::paintEvent(QPaintEvent*)
     painter.drawText(QRect(right - statusWidth, 0, statusWidth, height()), Qt::AlignVCenter | Qt::AlignRight, status);
     right -= statusWidth + 2 * Padding;
 
-    if (const QIcon icon = QIcon::fromTheme(QStringLiteral("cube")); !icon.isNull() && right - left > IconSize) {
+    if (const QIcon icon = inspectorstyle::symbol(QStringLiteral("cube")); !icon.isNull() && right - left > IconSize) {
         icon.paint(&painter, QRect(left, middle - IconSize / 2, IconSize, IconSize));
         left += IconSize + 6;
     }

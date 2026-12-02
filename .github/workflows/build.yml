@@ -92,11 +92,24 @@ jobs:
           restore-keys: |
             vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-
             vcpkg-${{ runner.os }}-
+      - name: Count vcpkg packages
+        id: vcpkg-before
+        shell: bash
+        run: echo "count=$(find vcpkg-cache -type f | wc -l)" >> "$GITHUB_OUTPUT"
 
       - name: Configure
         run: cmake --preset release -S frontend-qt -DPython3_EXECUTABLE="${{ env.pythonLocation }}/${{ runner.os == 'Windows' && 'python.exe' || 'bin/python3' }}"
-      - name: Save vcpkg packages
+      # Saved as a new cache entry only when vcpkg built (and so archived) something new.
+      - name: New vcpkg packages?
+        id: vcpkg-new
         if: always() && steps.vcpkg-cache.outcome == 'success'
+        shell: bash
+        run: |
+          count=$(find vcpkg-cache -type f | wc -l)
+          echo "Archives: ${{ steps.vcpkg-before.outputs.count }} restored, $count now"
+          [ "$count" != "${{ steps.vcpkg-before.outputs.count }}" ] && echo "changed=true" >> "$GITHUB_OUTPUT" || true
+      - name: Save vcpkg packages
+        if: always() && steps.vcpkg-new.outputs.changed == 'true'
         uses: actions/cache/save@v4
         with:
           path: vcpkg-cache

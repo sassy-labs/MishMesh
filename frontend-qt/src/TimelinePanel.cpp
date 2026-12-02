@@ -278,7 +278,7 @@ void TimelinePanel::refresh(bool sheet)
         m_frame->setValue(frame);
     }
     m_time->setText(QStringLiteral("%1 s").arg(playback.time, 0, 'f', 2));
-    m_play->setIcon(QIcon::fromTheme(playback.playing ? QStringLiteral("pause.fill") : QStringLiteral("play.fill")));
+    m_play->setIcon(inspectorstyle::symbol(playback.playing ? QStringLiteral("pause.fill") : QStringLiteral("play.fill")));
     m_play->setText(playback.playing ? tr("Pause") : tr("Play"));
     const bool animated = playback.animation != 0;
     for (QWidget* widget : m_controls->findChildren<QToolButton*>())

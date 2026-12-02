@@ -792,7 +792,7 @@ void MainWindow::buildPanels()
     // As the toolbar's side panel toggles: the panel's own symbol, the toolbar buttons' size.
     hide->setIconSize(QSize(16, 16));
     hide->setFixedSize(28, 28);
-    if (const QIcon icon = QIcon::fromTheme(QStringLiteral("rectangle.bottomthird.inset.filled")); !icon.isNull())
+    if (const QIcon icon = inspectorstyle::symbol(QStringLiteral("rectangle.bottomthird.inset.filled")); !icon.isNull())
         hide->setIcon(icon);
     else
         hide->setText(tr("Hide"));
@@ -824,7 +824,7 @@ void MainWindow::buildToolBar()
         m_titleBar = toolBar;
     }
 #endif
-    const auto symbol = [](const QString& name) { return QIcon::fromTheme(name); };
+    const auto symbol = [](const QString& name) { return inspectorstyle::symbol(name); };
     // The side panels' toggles as plain buttons: native ones don't stay pressed while their panel
     // shows. The View menu's checkable actions keep the shortcuts.
     const auto panelButton = [toolBar, symbol](QAction* toggle, const QString& icon) {

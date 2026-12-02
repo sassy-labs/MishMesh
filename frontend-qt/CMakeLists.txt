@@ -32,7 +32,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT MSVC)
     set(CMAKE_MAP_IMPORTED_CONFIG_DEBUG Release)
 endif()
-find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Svg)
 unset(CMAKE_MAP_IMPORTED_CONFIG_DEBUG)
 qt_standard_project_setup()
 
@@ -123,6 +123,8 @@ qt_add_executable(mishmesh-qt
     src/SegmentedControl.cpp
     src/SegmentedControl.hpp
     src/StatusPanel.cpp
+    src/SymbolIcon.cpp
+    src/SymbolIcon.hpp
     src/StatusPanel.hpp
     src/Theme.cpp
     src/Theme.hpp
@@ -139,6 +141,9 @@ set(MISHMESH_ICON ${CMAKE_CURRENT_SOURCE_DIR}/resources/MishMesh.icns)
 set_source_files_properties(${MISHMESH_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 target_sources(mishmesh-qt PRIVATE ${MISHMESH_ICON})
 qt_add_resources(mishmesh-qt app_icon PREFIX / BASE resources FILES resources/MishMesh.png)
+# Stand-ins for SF Symbols off macOS, and on macOS for symbols the system lacks (SymbolIcon.hpp).
+file(GLOB MISHMESH_SYMBOLS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS resources/icons/*.svg)
+qt_add_resources(mishmesh-qt symbols PREFIX / BASE resources FILES ${MISHMESH_SYMBOLS})
 set_target_properties(mishmesh-qt PROPERTIES
     OUTPUT_NAME MishMesh
     MACOSX_BUNDLE ON
@@ -146,7 +151,7 @@ set_target_properties(mishmesh-qt PROPERTIES
     MACOSX_BUNDLE_BUNDLE_NAME MishMesh
     WIN32_EXECUTABLE ON
 )
-target_link_libraries(mishmesh-qt PRIVATE Qt6::Widgets mishmesh_core)
+target_link_libraries(mishmesh-qt PRIVATE Qt6::Widgets Qt6::Svg mishmesh_core)
 if(APPLE)
     enable_language(OBJCXX)
     target_sources(mishmesh-qt PRIVATE src/MacWindow.mm src/MacWindow.hpp src/MediaKeys.mm src/MediaKeys.hpp)
