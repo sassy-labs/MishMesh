@@ -60,6 +60,27 @@ ExportDialog::ExportDialog(const mishmesh::ExportSettings& settings, QWidget* pa
     auto* form = new QFormLayout;
     form->addRow(tr("Compression"), m_compression);
 
+    m_textures = new QComboBox;
+    m_textures->addItem(tr("As Saved"), static_cast<int>(mishmesh::ExportTextures::Keep));
+    m_textures->addItem(tr("KTX2"), static_cast<int>(mishmesh::ExportTextures::Ktx2Automatic));
+    m_textures->addItem(tr("KTX2, ETC1S Only"), static_cast<int>(mishmesh::ExportTextures::Ktx2Etc1s));
+    m_textures->addItem(tr("KTX2, UASTC Only"), static_cast<int>(mishmesh::ExportTextures::Ktx2Uastc));
+    m_textures->setCurrentIndex(m_textures->findData(static_cast<int>(settings.textures)));
+
+    m_textureFallback = new QCheckBox(tr("Keep original images as a fallback"));
+    m_textureFallback->setChecked(settings.texture_fallback);
+
+    m_textureDescription = new QLabel;
+    m_textureDescription->setWordWrap(true);
+    m_textureDescription->setMinimumWidth(360);
+    m_textureDescription->setForegroundRole(QPalette::PlaceholderText);
+
+    auto* textures = new QGroupBox(tr("Textures"));
+    auto* texturesForm = new QFormLayout(textures);
+    texturesForm->addRow(tr("Images"), m_textures);
+    texturesForm->addRow(m_textureFallback);
+    texturesForm->addRow(m_textureDescription);
+
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Export…"));
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -69,10 +90,13 @@ ExportDialog::ExportDialog(const mishmesh::ExportSettings& settings, QWidget* pa
     layout->addLayout(form);
     layout->addWidget(m_description);
     layout->addWidget(bits);
+    layout->addWidget(textures);
     layout->addWidget(buttons);
 
     connect(m_compression, &QComboBox::currentIndexChanged, this, &ExportDialog::update);
     connect(m_quantize, &QCheckBox::toggled, this, &ExportDialog::update);
+    connect(m_textures, &QComboBox::currentIndexChanged, this, &ExportDialog::update);
+    connect(m_textureFallback, &QCheckBox::toggled, this, &ExportDialog::update);
     update();
 }
 
@@ -86,6 +110,8 @@ mishmesh::ExportSettings ExportDialog::settings() const
     settings.texcoord_bits = static_cast<uint8_t>(m_texcoord->value());
     settings.color_bits = static_cast<uint8_t>(m_color->value());
     settings.generic_bits = static_cast<uint8_t>(m_generic->value());
+    settings.textures = static_cast<mishmesh::ExportTextures>(m_textures->currentData().toInt());
+    settings.texture_fallback = m_textureFallback->isChecked();
     return settings;
 }
 
@@ -127,4 +153,36 @@ void ExportDialog::update()
     const QString exact = meshopt ? tr("meshopt keeps these exact") : QString();
     m_color->setToolTip(exact);
     m_generic->setToolTip(exact);
+
+    const auto textures = static_cast<mishmesh::ExportTextures>(m_textures->currentData().toInt());
+    const bool ktx2 = textures != mishmesh::ExportTextures::Keep;
+    QString textureText;
+    switch (textures) {
+    case mishmesh::ExportTextures::Ktx2Automatic:
+        textureText = tr("Encodes textures as KTX2 (KHR_texture_basisu): ETC1S for colors, UASTC "
+                         "for normal maps and other data, as the extension recommends.");
+        break;
+    case mishmesh::ExportTextures::Ktx2Etc1s:
+        textureText = tr("Encodes every texture as KTX2 with ETC1S (KHR_texture_basisu): the "
+                         "smallest files, with visible loss on normal maps.");
+        break;
+    case mishmesh::ExportTextures::Ktx2Uastc:
+        textureText = tr("Encodes every texture as KTX2 with UASTC (KHR_texture_basisu): the "
+                         "highest quality, at larger sizes.");
+        break;
+    default:
+        textureText = tr("Writes images as Save does.");
+        break;
+    }
+    if (ktx2) {
+        textureText += QLatin1Char(' ')
+                       + tr("Encoding is lossy and takes seconds per large texture; sizes are rounded "
+                            "to multiples of 4.");
+        textureText += QLatin1Char(' ')
+                       + (m_textureFallback->isChecked()
+                              ? tr("Viewers without the extension show the original images.")
+                              : tr("Viewers must support the extension to open the copy."));
+    }
+    m_textureDescription->setText(textureText);
+    m_textureFallback->setEnabled(ktx2);
 }

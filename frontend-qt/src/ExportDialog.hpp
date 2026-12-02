@@ -9,8 +9,8 @@ class QComboBox;
 class QLabel;
 class QSpinBox;
 
-// File → Export…'s options (ADR-0018): compression, and the bits quantization keeps. The file
-// name is asked for afterwards.
+// File → Export…'s options: geometry compression and the bits quantization keeps (ADR-0018), and
+// KTX2 textures (ADR-0033). The file name is asked for afterwards.
 class ExportDialog final : public QDialog
 {
     Q_OBJECT
@@ -31,4 +31,7 @@ private:
     QSpinBox* m_texcoord;
     QSpinBox* m_color;
     QSpinBox* m_generic;
+    QComboBox* m_textures;
+    QCheckBox* m_textureFallback;
+    QLabel* m_textureDescription;
 };

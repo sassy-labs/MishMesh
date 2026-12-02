@@ -242,10 +242,13 @@ impl PyDocument {
 
     /// Writes a copy as `.glb` or `.gltf` (by the path's extension), optionally compressed:
     /// `compression` is `None`, `"meshopt"` (lossless unless `quantize`) or `"draco"` (always
-    /// quantized). The bits say what quantization keeps. The document isn't marked saved.
+    /// quantized). The bits say what quantization keeps. `textures` is `None` (as Save writes) or
+    /// KTX2 (`KHR_texture_basisu`): `"ktx2"` (ETC1S for colour, UASTC for other data),
+    /// `"ktx2-etc1s"` or `"ktx2-uastc"`; `texture_fallback` keeps the original images too. The
+    /// document isn't marked saved.
     #[pyo3(signature = (
         path, compression=None, quantize=true, position_bits=14, normal_bits=10,
-        texcoord_bits=12, color_bits=8, generic_bits=12
+        texcoord_bits=12, color_bits=8, generic_bits=12, textures=None, texture_fallback=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn export(
@@ -258,8 +261,12 @@ impl PyDocument {
         texcoord_bits: u8,
         color_bits: u8,
         generic_bits: u8,
+        textures: Option<&str>,
+        texture_fallback: bool,
     ) -> PyResult<()> {
-        use mishmesh_runtime::{Compression, ExportOptions, Quantization};
+        use mishmesh_runtime::{
+            Compression, ExportOptions, Ktx2Mode, Quantization, TextureCompression,
+        };
         let quantization = Quantization {
             position: position_bits,
             normal: normal_bits,
@@ -279,10 +286,28 @@ impl PyDocument {
                 )));
             }
         };
+        let ktx2 = |mode| TextureCompression::Ktx2 {
+            mode,
+            fallback: texture_fallback,
+        };
+        let textures = match textures {
+            None => TextureCompression::Keep,
+            Some("ktx2") => ktx2(Ktx2Mode::Automatic),
+            Some("ktx2-etc1s") => ktx2(Ktx2Mode::Etc1s),
+            Some("ktx2-uastc") => ktx2(Ktx2Mode::Uastc),
+            Some(other) => {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "unknown textures {other:?}: use None, \"ktx2\", \"ktx2-etc1s\" or \"ktx2-uastc\""
+                )));
+            }
+        };
         mishmesh_runtime::files::export(
             &self.document.borrow(),
             &path,
-            &ExportOptions { compression },
+            &ExportOptions {
+                compression,
+                textures,
+            },
         )
         .map_err(PyOSError::new_err)
     }

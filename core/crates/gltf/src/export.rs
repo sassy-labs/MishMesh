@@ -16,6 +16,7 @@ use mishmesh_store::{Handle, Read, Row, RowRef, Table};
 use serde_json::{Map, Value};
 
 use crate::compress::Compression;
+use crate::ktx2::{ImageEncoding, Ktx2Mode, TextureCompression};
 use crate::{EDITABLE_MESH, accessor, container, json};
 
 /// A `.gltf` file and the files it references, by URI: the binary buffer and any images that
@@ -31,6 +32,8 @@ pub struct GltfFiles {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ExportOptions {
     pub compression: Compression,
+    /// How images textures show are written (ADR-0033).
+    pub textures: TextureCompression,
 }
 
 /// Writes the document as a self-contained `.glb`; external images are embedded.
@@ -124,7 +127,24 @@ struct Exporter<'r, R: Read> {
     /// Supported extensions (of `used`) a viewer must implement to read the file.
     required: std::collections::BTreeSet<&'static str>,
     compression: Compression,
+    textures: TextureCompression,
 }
+
+/// What KTX2 export (ADR-0033) writes: the encoded images, which texture shows which, and which
+/// images give their place to an encoding.
+#[derive(Default)]
+struct Ktx2Plan {
+    /// KTX2 bytes per image and colour space (sRGB or linear).
+    encoded: HashMap<(Handle<Image>, bool), Vec<u8>>,
+    /// The encoding each texture shows.
+    textures: HashMap<Handle<Texture>, (Handle<Image>, bool)>,
+    /// Images written as one of their encodings (by colour space) instead of as they are, when
+    /// there's no fallback and every texture referencing them shows that encoding.
+    in_place: HashMap<Handle<Image>, bool>,
+}
+
+/// `CLAMP_TO_EDGE`.
+const CLAMP_TO_EDGE: u32 = 33071;
 
 impl<'r, R: Read> Exporter<'r, R> {
     fn new(read: &'r R, external_images: bool, options: &ExportOptions) -> Self {
@@ -138,6 +158,7 @@ impl<'r, R: Read> Exporter<'r, R> {
             used: std::collections::BTreeSet::new(),
             required: std::collections::BTreeSet::new(),
             compression: options.compression,
+            textures: options.textures,
         }
     }
 
@@ -224,8 +245,24 @@ impl<'r, R: Read> Exporter<'r, R> {
         }
 
         let (images, image_index) = indices::<Image>(read);
+        let (fallback, plan) = match self.textures {
+            TextureCompression::Keep => (true, Ktx2Plan::default()),
+            TextureCompression::Ktx2 { mode, fallback } => {
+                (fallback, self.ktx2_plan(&images, mode, fallback))
+            }
+        };
+        // The written image of each encoding.
+        let mut ktx2_index: HashMap<(Handle<Image>, bool), u32> = HashMap::new();
         for &handle in &images {
             let image = self.row(handle);
+            if let Some(&srgb) = plan.in_place.get(&handle) {
+                let index = self.ktx2_image(&plan.encoded[&(handle, srgb)], image.name.clone());
+                let written = &mut self.root.images[index as usize];
+                written.extensions = json_extensions(&image.extensions);
+                written.extras = json_extras(&image.extras);
+                ktx2_index.insert((handle, srgb), index);
+                continue;
+            }
             let external = self.external_images && image.uri.is_some();
             if external && !image.data.is_empty() {
                 let uri = image.uri.clone().expect("checked");
@@ -246,10 +283,35 @@ impl<'r, R: Read> Exporter<'r, R> {
             });
         }
 
+        // Encodings that don't replace an image follow the images.
+        for &handle in &images {
+            for srgb in [true, false] {
+                if let Some(bytes) = plan.encoded.get(&(handle, srgb))
+                    && !ktx2_index.contains_key(&(handle, srgb))
+                {
+                    let index = self.ktx2_image(bytes, self.row(handle).name);
+                    ktx2_index.insert((handle, srgb), index);
+                }
+            }
+        }
+
         let (textures, texture_index) = indices::<Texture>(read);
         for &handle in &textures {
             let t = self.row(handle);
             let mut extensions = json_extensions(&t.extensions);
+            // KHR_texture_basisu: replaces the texture's images when there's no fallback.
+            let ktx2 = plan.textures.get(&handle).map(|key| ktx2_index[key]);
+            if let Some(ktx2) = ktx2 {
+                extensions.get_or_insert_with(Map::new).insert(
+                    crate::compression::BASISU.to_owned(),
+                    serde_json::json!({ "source": ktx2 }),
+                );
+                self.used.insert(crate::compression::BASISU);
+                if !fallback {
+                    self.required.insert(crate::compression::BASISU);
+                }
+            }
+            let replaced = ktx2.is_some() && !fallback;
             // EXT_texture_webp: required when there's no fallback image.
             let webp = read
                 .has_table::<mishmesh_document::TextureWebp>()
@@ -264,7 +326,7 @@ impl<'r, R: Read> Exporter<'r, R> {
                         .copied()
                 })
                 .flatten();
-            if let Some(webp) = index_of(&image_index, webp) {
+            if let Some(webp) = index_of(&image_index, webp).filter(|_| !replaced) {
                 extensions.get_or_insert_with(Map::new).insert(
                     crate::khr::WEBP.to_owned(),
                     serde_json::json!({ "source": webp }),
@@ -276,7 +338,7 @@ impl<'r, R: Read> Exporter<'r, R> {
             }
             self.root.textures.push(json::Texture {
                 sampler: index_of(&sampler_index, t.sampler),
-                source: index_of(&image_index, t.source),
+                source: index_of(&image_index, t.source).filter(|_| !replaced),
                 name: t.name,
                 extensions,
                 extras: json_extras(&t.extras),
@@ -1031,6 +1093,100 @@ impl<'r, R: Read> Exporter<'r, R> {
             .collect()
     }
 
+    /// Appends a KTX2 image in the binary buffer and returns its index.
+    fn ktx2_image(&mut self, bytes: &[u8], name: Option<String>) -> u32 {
+        let view = self.view(bytes, None, None);
+        self.root.images.push(json::Image {
+            uri: None,
+            mime_type: Some("image/ktx2".to_owned()),
+            buffer_view: Some(view),
+            name,
+            extensions: None,
+            extras: None,
+        });
+        (self.root.images.len() - 1) as u32
+    }
+
+    /// Which images KTX2 export encodes, how, and encodes them (ADR-0033). A texture is encoded
+    /// in the colour space of the slots showing it; one shown both as colour and as data, or by
+    /// no material, keeps its image, as does an image that doesn't decode.
+    fn ktx2_plan(&self, images: &[Handle<Image>], mode: Ktx2Mode, fallback: bool) -> Ktx2Plan {
+        let read = self.read;
+        // Whether each texture is shown as colour, and as data.
+        let mut spaces: HashMap<Handle<Texture>, (bool, bool)> = HashMap::new();
+        for material in read.rows::<Material>() {
+            let row = self.row(material);
+            for (texture, srgb) in crate::materials::texture_uses(read, material, &row) {
+                let space = spaces.entry(texture).or_default();
+                if srgb {
+                    space.0 = true;
+                } else {
+                    space.1 = true;
+                }
+            }
+        }
+        let mut plan = Ktx2Plan::default();
+        // Whether mipmap filtering wraps, per image: unless every sampler showing it clamps.
+        let mut wrap: HashMap<Handle<Image>, bool> = HashMap::new();
+        let mut referenced_by: HashMap<Handle<Image>, Vec<Handle<Texture>>> = HashMap::new();
+        for texture in read.rows::<Texture>() {
+            let row = self.row(texture);
+            for image in [row.source, webp_source(read, texture)].into_iter().flatten() {
+                referenced_by.entry(image).or_default().push(texture);
+            }
+            let Some(&(color, data)) = spaces.get(&texture) else {
+                continue;
+            };
+            if color && data {
+                continue;
+            }
+            let Some(image) = mishmesh_document::texture_image(read, &row, texture) else {
+                continue;
+            };
+            plan.textures.insert(texture, (image, color));
+            let clamps = row
+                .sampler
+                .and_then(|s| read.get_row::<Sampler>(s).ok())
+                .is_some_and(|s| s.wrap_s == CLAMP_TO_EDGE && s.wrap_t == CLAMP_TO_EDGE);
+            *wrap.entry(image).or_default() |= !clamps;
+        }
+        for &image in images {
+            for srgb in [true, false] {
+                if !plan.textures.values().any(|&key| key == (image, srgb)) {
+                    continue;
+                }
+                let data = self.row(image).data;
+                let encoding = ImageEncoding {
+                    srgb,
+                    uastc: mode.uastc(srgb),
+                    wrap: wrap[&image],
+                };
+                if let Ok(bytes) = crate::ktx2::encode(&data, encoding) {
+                    plan.encoded.insert((image, srgb), bytes);
+                }
+            }
+        }
+        let encoded = &plan.encoded;
+        plan.textures.retain(|_, key| encoded.contains_key(key));
+        if !fallback {
+            for &image in images {
+                let keys: Option<Vec<_>> = referenced_by
+                    .get(&image)
+                    .into_iter()
+                    .flatten()
+                    .map(|texture| plan.textures.get(texture).copied())
+                    .collect();
+                if let Some(&(shown, srgb)) = keys.as_ref().and_then(|k| k.first())
+                    && shown == image
+                    && keys.iter().flatten().all(|&key| key == (image, srgb))
+                {
+                    plan.in_place.insert(image, srgb);
+                }
+            }
+        }
+        plan
+    }
+
     /// Appends a buffer view (4-byte aligned) and returns its index.
     fn view(&mut self, bytes: &[u8], stride: Option<usize>, target: Option<u32>) -> u32 {
         self.bin.resize(self.bin.len().next_multiple_of(4), 0);
@@ -1184,4 +1340,18 @@ fn json_extras(value: &Extras) -> json::Extras {
 
 fn json_extensions(value: &Extensions) -> json::Extensions {
     value.as_deref().cloned()
+}
+
+/// A texture's `EXT_texture_webp` image.
+fn webp_source(read: &impl Read, texture: Handle<Texture>) -> Option<Handle<Image>> {
+    if !read.has_table::<mishmesh_document::TextureWebp>() {
+        return None;
+    }
+    let row = read
+        .rows_by(mishmesh_document::TextureWebp::TEXTURE, texture)
+        .next()?;
+    read.get(mishmesh_document::TextureWebp::SOURCE, row)
+        .ok()
+        .copied()
+        .flatten()
 }

@@ -201,6 +201,7 @@ fn distance(a: &[f64], b: &[f64]) -> f64 {
 fn meshopt(quantization: Option<Quantization>) -> ExportOptions {
     ExportOptions {
         compression: Compression::Meshopt { quantization },
+        ..Default::default()
     }
 }
 
@@ -326,6 +327,7 @@ fn draco_compresses_triangles_and_keeps_the_rest_plain() {
         &store,
         &ExportOptions {
             compression: Compression::Draco { quantization: q },
+            ..Default::default()
         },
     );
     let json = glb_json(&glb);

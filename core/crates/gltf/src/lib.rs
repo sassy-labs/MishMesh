@@ -33,6 +33,7 @@ mod compression;
 mod container;
 mod export;
 mod import;
+mod ktx2;
 pub mod json;
 pub mod khr;
 mod materials;
@@ -44,6 +45,7 @@ mod tables;
 use std::fmt;
 
 pub use compress::{Compression, Quantization};
+pub use ktx2::{Ktx2Mode, TextureCompression};
 /// Base64 as `data:` URIs use it, for bindings that pass bytes as text.
 pub use container::{base64_decode, base64_encode};
 pub use export::{

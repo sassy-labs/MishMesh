@@ -1350,6 +1350,8 @@ void MainWindow::exportCopy()
     default:
         break;
     }
+    if (m_exportSettings.textures != mishmesh::ExportTextures::Keep)
+        suffix += QStringLiteral("-ktx2");
     const QString suggested = document.dir().filePath(document.completeBaseName() + suffix + QStringLiteral(".glb"));
     QString path = QFileDialog::getSaveFileName(this, tr("Export glTF"), suggested, FileFilter);
     if (path.isEmpty())

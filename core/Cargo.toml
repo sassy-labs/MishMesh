@@ -26,6 +26,10 @@ draco-oxide = { version = "=0.1.0-alpha.12", default-features = false }
 # Basis Universal in pure Rust (Apache-2.0), for KHR_texture_basisu (ADR-0017). Pinned: it has had
 # one release so far.
 basisu = "=0.1.0"
+# Its encoder side: imgio (Apache-2.0 AND MIT), a pure-Rust port of the Basis Universal encoder,
+# for KTX2 textures on export (ADR-0033). Pinned: a young crate. Default features off: only its
+# Basis and KTX2 code is used.
+imgio = { version = "=0.2.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "hdr", "exr"] }
 pollster = "1.0"
 # Rigid body physics in pure Rust (Apache-2.0), for simulating KHR_physics_rigid_bodies (ADR-0029).

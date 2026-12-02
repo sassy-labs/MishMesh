@@ -58,9 +58,24 @@ mod ffi {
         Draco,
     }
 
+    /// How File → Export… writes the images textures show (ADR-0033).
+    enum ExportTextures {
+        /// As Save writes them.
+        Keep,
+        /// KTX2 (`KHR_texture_basisu`): ETC1S for colour, UASTC for other data.
+        Ktx2Automatic,
+        /// KTX2, ETC1S everywhere: smallest.
+        Ktx2Etc1s,
+        /// KTX2, UASTC everywhere: highest quality.
+        Ktx2Uastc,
+    }
+
     /// File → Export…'s options. The bits apply when quantizing.
     struct ExportSettings {
         compression: ExportCompression,
+        textures: ExportTextures,
+        /// With KTX2 textures, keep the original images for viewers without the extension.
+        texture_fallback: bool,
         quantize: bool,
         position_bits: u8,
         normal_bits: u8,
@@ -1148,6 +1163,8 @@ fn default_export_settings() -> ffi::ExportSettings {
     let q = mishmesh_runtime::Quantization::default();
     ffi::ExportSettings {
         compression: ffi::ExportCompression::Uncompressed,
+        textures: ffi::ExportTextures::Keep,
+        texture_fallback: false,
         quantize: true,
         position_bits: q.position,
         normal_bits: q.normal,
@@ -1163,7 +1180,9 @@ impl Document {
     }
 
     fn export_to(&self, path: &str, settings: &ffi::ExportSettings) -> Result<(), String> {
-        use mishmesh_runtime::{Compression, ExportOptions, Quantization};
+        use mishmesh_runtime::{
+            Compression, ExportOptions, Ktx2Mode, Quantization, TextureCompression,
+        };
         let quantization = Quantization {
             position: settings.position_bits,
             normal: settings.normal_bits,
@@ -1178,10 +1197,23 @@ impl Document {
             ffi::ExportCompression::Draco => Compression::Draco { quantization },
             _ => Compression::None,
         };
+        let ktx2 = |mode| TextureCompression::Ktx2 {
+            mode,
+            fallback: settings.texture_fallback,
+        };
+        let textures = match settings.textures {
+            ffi::ExportTextures::Ktx2Automatic => ktx2(Ktx2Mode::Automatic),
+            ffi::ExportTextures::Ktx2Etc1s => ktx2(Ktx2Mode::Etc1s),
+            ffi::ExportTextures::Ktx2Uastc => ktx2(Ktx2Mode::Uastc),
+            _ => TextureCompression::Keep,
+        };
         mishmesh_runtime::files::export(
             &self.doc(),
             std::path::Path::new(path),
-            &ExportOptions { compression },
+            &ExportOptions {
+                compression,
+                textures,
+            },
         )
     }
 

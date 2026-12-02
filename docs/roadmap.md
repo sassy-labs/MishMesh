@@ -64,7 +64,10 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
 
 1. **Writing `KHR_texture_basisu`**: KTX2 images are decoded to PNG on open and saved
    uncompressed, so the extension is lost on a round trip. Encode KTX2 (and WebP for
-   `EXT_texture_webp`) per image or on export.
+   `EXT_texture_webp`) per image or on export. *2026-12-02: File → Export… writes KTX2 through
+   imgio (ADR-0033, Proposed): ETC1S for colour and UASTC for data, or either everywhere, with or
+   without fallback images; all 112 conformance models export, validate and re-open. Still open:
+   WebP encoding, and running export off the UI thread.*
 2. **MikkTSpace tangents**: a command that bakes `TANGENT`; *verify* that normal-mapped meshes
    without tangents render as the spec expects.
 3. **Removing extensions**: strip one extension, or every kept unknown one, keeping

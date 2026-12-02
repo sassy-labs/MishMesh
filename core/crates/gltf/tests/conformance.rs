@@ -11,7 +11,8 @@
 //! For every model: import it; export `.gltf` + files, validate (no errors), re-import and compare
 //! row by row; export `.glb`, validate (no errors), re-import, and re-export byte-identically.
 //! Then export compressed (ADR-0018): lossless meshopt must validate and re-open to the same
-//! `.glb`; quantized meshopt and Draco must validate and re-open.
+//! `.glb`; quantized meshopt and Draco must validate and re-open. So must KTX2 textures without a
+//! fallback (ADR-0033).
 //! Warnings the export adds beyond the original's are reported but don't fail the test.
 
 mod common;
@@ -21,7 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mishmesh_gltf::{
-    Compression, ExportOptions, Quantization, export_glb, export_glb_with, export_gltf, import,
+    Compression, ExportOptions, Ktx2Mode, Quantization, TextureCompression, export_glb,
+    export_glb_with, export_gltf, import,
 };
 use mishmesh_store::Store;
 use serde::Deserialize;
@@ -190,22 +192,39 @@ fn check(sample: &Sample, samples: &Path, out: &Path) -> (Vec<String>, BTreeSet<
 
     // Compressed .glb files.
     let mut compressed_warnings = BTreeSet::new();
-    for (label, compression) in [
-        ("meshopt", Compression::Meshopt { quantization: None }),
+    let compressed = |compression| ExportOptions {
+        compression,
+        ..Default::default()
+    };
+    for (label, options) in [
+        (
+            "meshopt",
+            compressed(Compression::Meshopt { quantization: None }),
+        ),
         (
             "meshopt-quantized",
-            Compression::Meshopt {
+            compressed(Compression::Meshopt {
                 quantization: Some(Quantization::default()),
-            },
+            }),
         ),
         (
             "draco",
-            Compression::Draco {
+            compressed(Compression::Draco {
                 quantization: Quantization::default(),
+            }),
+        ),
+        (
+            "ktx2",
+            ExportOptions {
+                textures: TextureCompression::Ktx2 {
+                    mode: Ktx2Mode::Automatic,
+                    fallback: false,
+                },
+                ..Default::default()
             },
         ),
     ] {
-        let bytes = export_glb_with(&first, &ExportOptions { compression });
+        let bytes = export_glb_with(&first, &options);
         let file = directory.join(format!("exported-{label}.glb"));
         std::fs::write(&file, &bytes).unwrap();
         let report = validate(&file);
@@ -219,7 +238,9 @@ fn check(sample: &Sample, samples: &Path, out: &Path) -> (Vec<String>, BTreeSet<
         compressed_warnings.extend(warning_codes(&report));
         match load(&file) {
             Ok(reopened) => {
-                if !compression.is_lossy() && export_glb(&reopened) != glb {
+                let lossless = !options.compression.is_lossy()
+                    && options.textures == TextureCompression::Keep;
+                if lossless && export_glb(&reopened) != glb {
                     problems.push(format!("{label} re-import doesn't give back the document"));
                 }
             }

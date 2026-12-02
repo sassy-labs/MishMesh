@@ -1,5 +1,7 @@
 #include "DocumentController.hpp"
 
+#include <QCursor>
+#include <QGuiApplication>
 #include <QJsonDocument>
 
 #include <string>
@@ -64,10 +66,14 @@ bool DocumentController::save(const QString& path)
 
 bool DocumentController::exportTo(const QString& path, const mishmesh::ExportSettings& settings)
 {
+    // Encoding KTX2 textures takes a while, on this thread for now.
+    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
     try {
         m_document->export_to(utf8(path), settings);
+        QGuiApplication::restoreOverrideCursor();
         return true;
     } catch (const rust::Error& e) {
+        QGuiApplication::restoreOverrideCursor();
         emit error(tr("Could not export %1:\n%2").arg(path, QString::fromUtf8(e.what())));
         return false;
     }

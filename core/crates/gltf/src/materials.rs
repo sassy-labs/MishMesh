@@ -334,3 +334,51 @@ pub(crate) fn export(
     }
     written
 }
+
+/// The extensions' texture fields that hold colour (sRGB); the others hold linear data.
+const COLOR_TEXTURES: &[&str] = &[
+    "specularColorTexture",
+    "sheenColorTexture",
+    "diffuseTransmissionColorTexture",
+];
+
+/// Every texture `material` shows, core slots and extensions', each with whether the slot holds
+/// colour (sRGB) rather than linear data.
+pub(crate) fn texture_uses(
+    read: &impl Read,
+    handle: Handle<Material>,
+    material: &Material,
+) -> Vec<(Handle<doc::Texture>, bool)> {
+    let mut uses: Vec<_> = [
+        (&material.base_color_texture, true),
+        (&material.metallic_roughness_texture, false),
+        (&material.normal_texture, false),
+        (&material.occlusion_texture, false),
+        (&material.emissive_texture, true),
+    ]
+    .into_iter()
+    .filter_map(|(slot, srgb)| slot.as_ref().map(|t| (t.texture, srgb)))
+    .collect();
+    for extension in EXTENSIONS {
+        if !read.schema().any(|t| t.name == extension.table) {
+            continue;
+        }
+        let (table, material_column) = column(read, extension.table, "material");
+        let Some(row) = read.rows_of(table).find(|&row| {
+            read.reflect(table, row, material_column).ok() == Some(Handle::reflect(&handle))
+        }) else {
+            continue;
+        };
+        for field in extension.fields {
+            if !matches!(field.kind, Tex | NormalTexture(_)) {
+                continue;
+            }
+            let (_, index) = column(read, extension.table, field.column);
+            let dynamic = read.reflect(table, row, index).unwrap_or_default();
+            if let Ok(Some(texture)) = Option::<TextureRef>::from_dynamic(&dynamic) {
+                uses.push((texture.texture, COLOR_TEXTURES.contains(&field.json)));
+            }
+        }
+    }
+    uses
+}
