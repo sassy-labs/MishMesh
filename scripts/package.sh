@@ -46,6 +46,8 @@ MINGW* | MSYS* | CYGWIN*)
     for kind in platforms styles imageformats iconengines; do
         [ -d "$VCPKG_TREE/Qt6/plugins/$kind" ] && cp -R "$VCPKG_TREE/Qt6/plugins/$kind" "$STAGE/"
     done
+    # Debug symbols stay out of the download.
+    find "$STAGE" -name '*.pdb' -delete
     ls "$STAGE" "$STAGE/platforms"
     (cd "$BUILD/package" && 7z a -tzip "$OUT/MishMesh-$VERSION-windows-x64.zip" "MishMesh-$VERSION" >/dev/null)
     ;;
