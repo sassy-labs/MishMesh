@@ -28,7 +28,7 @@ would be blank or fall back to text. Nothing produced a build someone else could
    `VERSION`.
 4. **One draft release, kept current from `main`.** Each push to `main` packages the app on all
    three platforms (macOS `.app` in a `.dmg` through `macdeployqt`, Windows folder in a `.zip`
-   through `windeployqt`, Linux AppImage through `linuxdeploy`), replaces any earlier draft with a
+   with Qt's DLLs and plugins copied in (vcpkg's Qt has no `windeployqt`), Linux AppImage through `linuxdeploy`), replaces any earlier draft with a
    draft `vX.Y.N` holding the three packages and the commits since the last release. Publishing the
    draft on GitHub creates the tag, which moves the next draft to `N+1`.
 

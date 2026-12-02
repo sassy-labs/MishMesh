@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Packages a release build of the Qt app for the platform it runs on, with Qt bundled (ADR-0033):
-# macOS a .dmg (macdeployqt), Windows a .zip (windeployqt), Linux an AppImage (linuxdeploy).
+# macOS a .dmg (macdeployqt), Windows a .zip (Qt's DLLs and plugins copied in), Linux an AppImage
+# (linuxdeploy).
 # Without the embedded Python for now: its runtime isn't bundled yet.
 #
 # Usage: scripts/package.sh BUILD_DIR VERSION OUT_DIR
@@ -16,7 +17,7 @@ mkdir -p "$3"
 OUT="$(cd "$3" && pwd)"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# vcpkg's Qt tools (macdeployqt, windeployqt, qmake) live in its installed tree's tools/Qt6/bin.
+# vcpkg's Qt tools (macdeployqt, qmake) live in its installed tree's tools/Qt6/bin.
 QT_BIN="$(find "$BUILD/vcpkg_installed" -path '*/tools/Qt6/bin' -type d | head -1)"
 QT_LIB="$(dirname "$(dirname "$(dirname "$QT_BIN")")")/lib"
 echo "Qt tools: $QT_BIN"
@@ -38,10 +39,14 @@ MINGW* | MSYS* | CYGWIN*)
     STAGE="$BUILD/package/MishMesh-$VERSION"
     rm -rf "$BUILD/package" && mkdir -p "$STAGE"
     cp "$BUILD/MishMesh.exe" "$STAGE/"
-    # vcpkg already copies the DLLs MishMesh links next to it; windeployqt adds Qt's plugins.
-    cp "$BUILD"/*.dll "$STAGE/" 2>/dev/null || true
-    "$QT_BIN/windeployqt.exe" --release --no-translations --no-system-d3d-compiler --no-opengl-sw \
-        --dir "$STAGE" "$STAGE/MishMesh.exe"
+    # vcpkg's Qt has no windeployqt. Its release DLLs (Qt's and what Qt's plugins load) go next to
+    # the exe, and the plugin folders too, where Qt looks for them by default.
+    VCPKG_TREE="$(dirname "$(dirname "$(dirname "$QT_BIN")")")"
+    cp "$VCPKG_TREE"/bin/*.dll "$STAGE/"
+    for kind in platforms styles imageformats iconengines; do
+        [ -d "$VCPKG_TREE/Qt6/plugins/$kind" ] && cp -R "$VCPKG_TREE/Qt6/plugins/$kind" "$STAGE/"
+    done
+    ls "$STAGE" "$STAGE/platforms"
     (cd "$BUILD/package" && 7z a -tzip "$OUT/MishMesh-$VERSION-windows-x64.zip" "MishMesh-$VERSION" >/dev/null)
     ;;
 Linux)
