@@ -1,6 +1,6 @@
 # 0037 — Removing unused objects
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

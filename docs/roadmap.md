@@ -86,7 +86,7 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
    inspector. File names are made safe and unique.*
 5. **Removing unused objects**: orphaned materials, textures, images, samplers, accessors and
    nodes (*verify* whether export already drops them).
-   *2026-12-03 (ADR-0037, Proposed): File → Clean Up → Remove Unused Objects deletes nodes in
+   *2026-12-03 (ADR-0037): File → Clean Up → Remove Unused Objects deletes nodes in
    no scene and everything nothing reaches, as one undo step. Export keeps unused objects by
    design, and accessors aren't stored, so none are ever written unused.*
 6. **Sparse accessors on export**: written dense today; re-sparsify morph targets.
