@@ -4,6 +4,7 @@
 #include "DocumentController.hpp"
 
 #include <QActionGroup>
+#include <algorithm>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -191,6 +192,73 @@ void ViewportArea::fillUvMenu(QMenu* menu, ViewportWindow* viewport)
     // Working on the sets (ADR-0023): a copy to lay out again, packing in place, and baking
     // textures from one set onto another in a window of its own. The view then shows the result.
     const bool hasSets = !mesh.isEmpty() && !sets.isEmpty();
+    // Generating a set from the geometry (ADR-0040), into a new set unless another is chosen.
+    const auto generate = [this, viewport, mesh, sets](const QString& method, const QString& title) {
+        QDialog dialog(window());
+        dialog.setWindowTitle(title);
+        auto* form = new QFormLayout(&dialog);
+        auto* into = new QComboBox(&dialog);
+        qint64 free = 0;
+        while (std::ranges::any_of(sets, [free](const QJsonValue& v) { return v.toInteger() == free; }))
+            ++free;
+        into->addItem(tr("New Set (TEXCOORD_%1)").arg(free), free);
+        for (const QJsonValue& value : sets)
+            into->addItem(tr("Replace TEXCOORD_%1").arg(value.toInt()), value.toInt());
+        form->addRow(tr("Into"), into);
+        QJsonObject args{{"mesh", mesh}, {"method", method}};
+        QDoubleSpinBox* angle = nullptr;
+        QDoubleSpinBox* margin = nullptr;
+        QDoubleSpinBox* size = nullptr;
+        if (method == QLatin1String("smart")) {
+            angle = new QDoubleSpinBox(&dialog);
+            angle->setRange(1, 89);
+            angle->setDecimals(0);
+            angle->setSuffix(QStringLiteral("°"));
+            angle->setValue(66);
+            angle->setToolTip(tr("Faces turned further apart than this go on separate islands"));
+            margin = new QDoubleSpinBox(&dialog);
+            margin->setRange(0, 0.2);
+            margin->setDecimals(3);
+            margin->setSingleStep(0.001);
+            margin->setValue(0.004);
+            margin->setToolTip(tr("Space between islands, as a share of the texture's width"));
+            form->addRow(tr("Angle Limit"), angle);
+            form->addRow(tr("Island Margin"), margin);
+        } else {
+            size = new QDoubleSpinBox(&dialog);
+            size->setRange(0.001, 1e6);
+            size->setDecimals(3);
+            size->setSuffix(tr(" m"));
+            size->setValue(1);
+            size->setToolTip(tr("How far a tiling texture reaches before it repeats"));
+            form->addRow(tr("Size"), size);
+        }
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        buttons->button(QDialogButtonBox::Ok)->setText(tr("Generate"));
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        form->addRow(buttons);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+        const qint64 set = into->currentData().toLongLong();
+        args[QStringLiteral("set")] = set;
+        if (angle) {
+            args[QStringLiteral("angle")] = angle->value();
+            args[QStringLiteral("margin")] = margin->value();
+        }
+        if (size)
+            args[QStringLiteral("size")] = size->value();
+        if (!m_controller.run(QStringLiteral("uv.generate"), args))
+            return;
+        viewport->setUvSet(quint32(set));
+        pickUvTexture(viewport, true, true);
+    };
+    menu->addAction(tr("Smart UV Project…"), viewport, [generate] {
+        generate(QStringLiteral("smart"), tr("Smart UV Project"));
+    })->setEnabled(!mesh.isEmpty());
+    menu->addAction(tr("Cube Projection…"), viewport, [generate] {
+        generate(QStringLiteral("cube"), tr("Cube Projection"));
+    })->setEnabled(!mesh.isEmpty());
     menu->addAction(tr("Duplicate UV Set"), viewport, [this, viewport, mesh] {
         if (!m_controller.run(QStringLiteral("uv.duplicate"), {{"mesh", mesh}, {"set", qint64(viewport->uvSet())}}))
             return;

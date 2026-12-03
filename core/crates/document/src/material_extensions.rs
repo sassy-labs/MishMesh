@@ -252,3 +252,115 @@ pub fn tangent_set(read: &impl mishmesh_store::Read, material: Handle<Material>)
     }
     row!(MaterialAnisotropy).map(|a| a.anisotropy_texture.as_ref().map_or(0, set))
 }
+
+/// Calls `visit` with the name and reference of every texture `material` has, its extensions'
+/// included.
+pub fn material_textures(
+    read: &impl mishmesh_store::Read,
+    material: Handle<Material>,
+    mut visit: impl FnMut(&'static str, &TextureRef),
+) {
+    let Ok(row) = read.get_row::<Material>(material) else {
+        return;
+    };
+    for (name, reference) in [
+        ("Base Color", &row.base_color_texture),
+        ("Metallic Roughness", &row.metallic_roughness_texture),
+        ("Normal", &row.normal_texture),
+        ("Occlusion", &row.occlusion_texture),
+        ("Emissive", &row.emissive_texture),
+    ] {
+        if let Some(reference) = reference {
+            visit(name, reference);
+        }
+    }
+    macro_rules! visit {
+        ($table:ident: $($name:literal $field:ident),+) => {
+            if read.has_table::<$table>() {
+                for r in read.rows_by($table::MATERIAL, material) {
+                    if let Ok(row) = read.get_row::<$table>(r) {
+                        $(if let Some(reference) = &row.$field {
+                            visit($name, reference);
+                        })+
+                    }
+                }
+            }
+        };
+    }
+    visit!(MaterialSpecular: "Specular" specular_texture, "Specular Color" specular_color_texture);
+    visit!(MaterialClearcoat: "Clearcoat" clearcoat_texture,
+        "Clearcoat Roughness" clearcoat_roughness_texture, "Clearcoat Normal" clearcoat_normal_texture);
+    visit!(MaterialSheen: "Sheen Color" sheen_color_texture, "Sheen Roughness" sheen_roughness_texture);
+    visit!(MaterialTransmission: "Transmission" transmission_texture);
+    visit!(MaterialVolume: "Thickness" thickness_texture);
+    visit!(MaterialIridescence: "Iridescence" iridescence_texture,
+        "Iridescence Thickness" iridescence_thickness_texture);
+    visit!(MaterialAnisotropy: "Anisotropy" anisotropy_texture);
+    visit!(MaterialDiffuseTransmission: "Diffuse Transmission" diffuse_transmission_texture,
+        "Diffuse Transmission Color" diffuse_transmission_color_texture);
+}
+
+/// The UV set a texture reference reads: its `KHR_texture_transform` override, else its own.
+pub fn texture_set(reference: &TextureRef) -> u32 {
+    reference
+        .transform
+        .and_then(|t| t.tex_coord)
+        .unwrap_or(reference.tex_coord)
+}
+
+/// Renumbers the UV sets every texture of `material` reads (its extensions' included, and
+/// `KHR_texture_transform` overrides) through `map`.
+pub fn renumber_texture_sets(
+    tx: &mut mishmesh_store::Transaction<'_>,
+    material: Handle<Material>,
+    map: impl Fn(u32) -> u32,
+) -> Result<(), mishmesh_store::StoreError> {
+    use mishmesh_store::Read;
+    let renumbered = |reference: &Option<TextureRef>| {
+        reference.clone().map(|mut r| {
+            r.tex_coord = map(r.tex_coord);
+            if let Some(t) = &mut r.transform {
+                t.tex_coord = t.tex_coord.map(&map);
+            }
+            r
+        })
+    };
+    for column in [
+        Material::BASE_COLOR_TEXTURE,
+        Material::METALLIC_ROUGHNESS_TEXTURE,
+        Material::NORMAL_TEXTURE,
+        Material::OCCLUSION_TEXTURE,
+        Material::EMISSIVE_TEXTURE,
+    ] {
+        let old = tx.get(column, material)?.clone();
+        let new = renumbered(&old);
+        if new != old {
+            tx.set(column, material, new)?;
+        }
+    }
+    macro_rules! renumber {
+        ($table:ident: $($column:ident),+) => {
+            if tx.has_table::<$table>() {
+                let rows: Vec<_> = tx.rows_by($table::MATERIAL, material).collect();
+                for r in rows {
+                    $(
+                        let old = tx.get($table::$column, r)?.clone();
+                        let new = renumbered(&old);
+                        if new != old {
+                            tx.set($table::$column, r, new)?;
+                        }
+                    )+
+                }
+            }
+        };
+    }
+    renumber!(MaterialSpecular: SPECULAR_TEXTURE, SPECULAR_COLOR_TEXTURE);
+    renumber!(MaterialClearcoat: CLEARCOAT_TEXTURE, CLEARCOAT_ROUGHNESS_TEXTURE, CLEARCOAT_NORMAL_TEXTURE);
+    renumber!(MaterialSheen: SHEEN_COLOR_TEXTURE, SHEEN_ROUGHNESS_TEXTURE);
+    renumber!(MaterialTransmission: TRANSMISSION_TEXTURE);
+    renumber!(MaterialVolume: THICKNESS_TEXTURE);
+    renumber!(MaterialIridescence: IRIDESCENCE_TEXTURE, IRIDESCENCE_THICKNESS_TEXTURE);
+    renumber!(MaterialAnisotropy: ANISOTROPY_TEXTURE);
+    renumber!(MaterialDiffuseTransmission: DIFFUSE_TRANSMISSION_TEXTURE, DIFFUSE_TRANSMISSION_COLOR_TEXTURE);
+    Ok(())
+}

@@ -20,6 +20,7 @@
 //! See `docs/architecture/03-transactions-and-change-tracking.md`.
 
 pub mod anim;
+pub mod attributes;
 pub mod bake;
 pub mod brush;
 pub mod cleanup;

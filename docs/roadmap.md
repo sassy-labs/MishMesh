@@ -93,6 +93,10 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
    *2026-12-03 (ADR-0038): each morph target accessor is written with no data, sparse
    over zeros, or dense, whichever is smallest, on Save and Export alike.*
 7. **Generating texture coordinates**: projection or unwrap, and deleting an attribute.
+   *2026-12-03 (ADR-0040, Proposed): the UV view's menu has Smart UV Project… and Cube
+   Projection…, into a new set by default; the inspector removes any attribute but `POSITION`
+   from a mesh, keeping sets numbered without gaps and the textures reading them right.
+   Conformal unwrapping (with seams) is still open.*
 8. **`KHR_audio_emitter`**: stays deferred until ratified (see above).
 
 **Editing glTF's objects**

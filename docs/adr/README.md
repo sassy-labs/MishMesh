@@ -45,6 +45,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0037](0037-removing-unused-objects.md) | Removing unused objects | **Accepted** | — |
 | [0038](0038-sparse-morph-targets.md) | Sparse morph targets on export | **Accepted** | — |
 | [0039](0039-ci-builds-and-draft-releases.md) | CI builds on three platforms, icon stand-ins and draft releases | Proposed | — |
+| [0040](0040-generating-uvs-and-removing-attributes.md) | Generating UV sets and removing vertex attributes | Proposed | — |
 
 ## Template
 

@@ -787,9 +787,37 @@ QWidget* InspectorView::editor(const QJsonObject& section, const QJsonObject& fi
            })) {
         auto* group = new QWidget(parent);
         auto* form = inspectorstyle::form(group, true);
+        // A primitive's attributes can be removed from its mesh (ADR-0040), all but POSITION.
+        const bool removable = editable && path.isEmpty() && table == QLatin1String("Primitive")
+            && column == QLatin1String("attributes");
         for (const QJsonValue& item : value.toArray()) {
             const QJsonArray pair = item.toArray();
-            inspectorstyle::addField(form, pair[0].toString(), editor(section, field, path, pair[0].toString(), pair[1], false, group));
+            const QString attribute = pair[0].toString();
+            QWidget* shown = editor(section, field, path, attribute, pair[1], false, group);
+            if (removable && attribute != QLatin1String("POSITION")) {
+                auto* withButton = new QWidget(group);
+                auto* rowLayout = new QHBoxLayout(withButton);
+                rowLayout->setContentsMargins(0, 0, 0, 0);
+                rowLayout->setSpacing(6);
+                shown->setParent(withButton);
+                rowLayout->addWidget(shown, 1);
+                auto* remove = new QToolButton(withButton);
+                inspectorstyle::flat(remove);
+                remove->setIconSize(QSize(13, 13));
+                if (const QIcon icon = inspectorstyle::symbol(QStringLiteral("minus.circle")); !icon.isNull())
+                    remove->setIcon(icon);
+                else
+                    remove->setText(QStringLiteral("✕"));
+                remove->setToolTip(tr("Remove %1 from every primitive of the mesh").arg(attribute));
+                connect(remove, &QToolButton::clicked, this, [this, row, attribute] {
+                    finishInteraction();
+                    m_controller.run(QStringLiteral("mesh.remove_attribute"),
+                                     {{"primitive", QString::number(row)}, {"name", attribute}});
+                });
+                rowLayout->addWidget(remove);
+                shown = withButton;
+            }
+            inspectorstyle::addField(form, attribute, shown);
         }
         return group;
     }

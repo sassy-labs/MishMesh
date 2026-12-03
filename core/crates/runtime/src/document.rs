@@ -140,6 +140,7 @@ impl Document {
         crate::inspector::register(&mut commands);
         crate::extensions::register(&mut commands);
         crate::cleanup::register(&mut commands);
+        crate::attributes::register(&mut commands);
         anim::register(&mut commands);
         crate::sheet::register(&mut commands);
         crate::transfer::register(&mut commands);

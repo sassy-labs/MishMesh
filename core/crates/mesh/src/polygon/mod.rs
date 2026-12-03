@@ -34,6 +34,7 @@ mod rebuild;
 pub mod shapes;
 mod slice;
 mod subdivide;
+pub mod unwrap;
 pub mod uv;
 
 pub use derive::{DerivedPrimitive, Sources, derive, derive_with_sources, refresh, triangulate};
