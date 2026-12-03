@@ -11,7 +11,8 @@ Layout, docking, menus, theming, dialogs, input translation, native viewport sur
 adapters over the core's view-model tables, and (later) the embedded CPython with PySide6 extensions.
 
 The viewport (`src/ViewportWindow.*`) is a `QWindow` the core renders into with wgpu. It currently
-works on macOS only. On other platforms, and on headless Qt platforms, the app shows a placeholder.
+works on macOS (Metal) and Windows (DX12). On Linux, and on headless Qt platforms, the app
+shows a placeholder.
 
 ## The window
 

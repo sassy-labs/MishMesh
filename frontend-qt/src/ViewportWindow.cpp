@@ -31,6 +31,12 @@ std::optional<mishmesh::SurfaceHandle> nativeSurface(const QWindow& window)
         .platform = mishmesh::SurfacePlatform::AppKit,
         .window = static_cast<std::size_t>(window.winId()),
     };
+#elif defined(Q_OS_WIN)
+    // On Windows, QWindow::winId() is the window's HWND.
+    return mishmesh::SurfaceHandle{
+        .platform = mishmesh::SurfacePlatform::Win32,
+        .window = static_cast<std::size_t>(window.winId()),
+    };
 #else
     Q_UNUSED(window);
     return std::nullopt;
@@ -68,6 +74,8 @@ bool ViewportWindow::isSupported()
 {
 #if defined(Q_OS_MACOS)
     return QGuiApplication::platformName() == QLatin1String("cocoa");
+#elif defined(Q_OS_WIN)
+    return QGuiApplication::platformName() == QLatin1String("windows");
 #else
     return false;
 #endif
@@ -80,6 +88,9 @@ ViewportWindow::ViewportWindow(const mishmesh::Gpu& gpu, DocumentController& con
 #if defined(Q_OS_MACOS)
     // Gives the NSView a CAMetalLayer, which wgpu's Metal backend renders into.
     setSurfaceType(QSurface::MetalSurface);
+#elif defined(Q_OS_WIN)
+    // A native child window that Qt never paints; wgpu presents into it with a DX12 swapchain.
+    setSurfaceType(QSurface::Direct3DSurface);
 #endif
     connect(&m_controller, &DocumentController::changed, this, [this] { scheduleRender(); });
     connect(&m_controller, &DocumentController::documentReplaced, this, &ViewportWindow::frameScene);

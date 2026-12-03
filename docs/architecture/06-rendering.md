@@ -46,8 +46,10 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   viewport. `Gpu::new()` is `async` for WASM; the cxx binding blocks on it with `pollster`.
 - **Headless Qt platforms** (`offscreen`, `minimal`) never get a viewport. Their window IDs aren't
   native views, so the app shows a placeholder instead and doesn't open a GPU device.
-- **Not yet:** Windows (HWND → DX12/Vulkan), X11 and Wayland. `SurfacePlatform` gains a variant for
-  each one as it gets tested.
+- **Windows works.** The same `QWindow`, with `QSurface::Direct3DSurface`; its `winId()` is the
+  `HWND`, passed as `SurfaceHandle { Win32, window }`. The `Gpu` uses only DX12 there: Vulkan
+  drivers can refuse to present to Qt's Direct3D windows, which have no redirection bitmap.
+- **Not yet:** X11 and Wayland. `SurfacePlatform` gains a variant for each one as it gets tested.
 
 ### Current state (M4)
 

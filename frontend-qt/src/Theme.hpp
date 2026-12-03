@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QtGlobal>
+
 class QApplication;
 
 // The app's look: flat and quiet like current desktop apps built on the web (Claude's, VS Code's,
@@ -12,5 +14,17 @@ namespace theme {
 
 // Applies the theme to `app`, before any window is created.
 void apply(QApplication& app);
+
+// A font size given as on macOS, where a point is a logical pixel, in this platform's points:
+// elsewhere a point is 4/3 of a pixel (96 dpi), so text sized in points would come out a third
+// larger than the design.
+constexpr double points(double macPoints)
+{
+#ifdef Q_OS_MACOS
+    return macPoints;
+#else
+    return macPoints * 72.0 / 96.0;
+#endif
+}
 
 } // namespace theme

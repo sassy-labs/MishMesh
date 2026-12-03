@@ -881,9 +881,13 @@ QWidget* InspectorView::editor(const QJsonObject& section, const QJsonObject& fi
             edit->setModified(false);
             setValue(table, row, column, path, edit->text(), false);
         });
+        // A long value shows from its start, not scrolled to the cursor at its end.
+        edit->setCursorPosition(0);
         update([edit](const QJsonValue& v) {
-            if (!edit->hasFocus())
+            if (!edit->hasFocus()) {
                 edit->setText(v.toString());
+                edit->setCursorPosition(0);
+            }
         });
         return edit;
     }

@@ -755,6 +755,18 @@ void MainWindow::buildPanels()
     m_bottomChooser->setItemDelegate(new ShortcutDelegate(m_bottomChooser));
     connect(m_bottomChooser, &QComboBox::currentIndexChanged, m_bottomViews, &QStackedWidget::setCurrentIndex);
     connect(m_bottomChooser, &QComboBox::currentIndexChanged, accessories, &QStackedWidget::setCurrentIndex);
+    // The header takes the shown view's controls' width, not the widest view's: a stack sizes
+    // to its largest page, and the bottom panel's minimum width (the Timeline's controls) would
+    // squeeze the side panels even while the assets show.
+    const auto sizeToCurrent = [accessories](int current) {
+        for (int i = 0; i < accessories->count(); ++i) {
+            const auto policy = i == current ? QSizePolicy::Preferred : QSizePolicy::Ignored;
+            accessories->widget(i)->setSizePolicy(policy, policy);
+        }
+        accessories->updateGeometry();
+    };
+    connect(accessories, &QStackedWidget::currentChanged, accessories, sizeToCurrent);
+    sizeToCurrent(accessories->currentIndex());
     // The assets show first.
     m_bottomChooser->setCurrentIndex(m_bottomChooser->findText(tr("Assets")));
     bottom->setObjectName(QStringLiteral("BottomPanel"));

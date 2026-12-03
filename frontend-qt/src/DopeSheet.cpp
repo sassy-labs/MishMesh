@@ -2,6 +2,7 @@
 
 #include "DocumentController.hpp"
 #include "InspectorStyle.hpp"
+#include "Theme.hpp"
 
 #include <QContextMenuEvent>
 #include <QHelpEvent>
@@ -479,7 +480,7 @@ void DopeSheet::paintEvent(QPaintEvent*)
         painter.drawText(button.adjusted(22, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft, tr("Track"));
     }
     QFont small = font();
-    small.setPointSizeF(small.pointSizeF() - 1);
+    small.setPointSizeF(small.pointSizeF() - theme::points(1));
     painter.setFont(small);
     painter.save();
     painter.setClipRect(ruler);
@@ -1409,7 +1410,7 @@ void DopeSheet::paintGraph(QPainter& painter)
     QColor grid = pal.color(QPalette::Text);
     grid.setAlphaF(0.07);
     QFont small = font();
-    small.setPointSizeF(small.pointSizeF() - 1);
+    small.setPointSizeF(small.pointSizeF() - theme::points(1));
     painter.setFont(small);
     for (double v = std::ceil(m_valueBottom / step) * step; v <= m_valueTop; v += step) {
         const double y = yAt(v);

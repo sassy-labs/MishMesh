@@ -40,6 +40,8 @@ mod ffi {
     enum SurfacePlatform {
         /// macOS: `window` is an `NSView*`.
         AppKit,
+        /// Windows: `window` is an `HWND`.
+        Win32,
     }
 
     /// A native window to render into, as the platform hands it out (`QWindow::winId()`).
@@ -824,6 +826,7 @@ impl Gpu {
         let window = NonNull::new(window).ok_or(BridgeError::NullWindow)?;
         let target = match surface.platform {
             ffi::SurfacePlatform::AppKit => NativeSurface::AppKit { ns_view: window },
+            ffi::SurfacePlatform::Win32 => NativeSurface::Win32 { hwnd: window },
             other => return Err(BridgeError::UnknownPlatform(other.repr)),
         };
         // SAFETY: forwarded from the caller, who guarantees the window outlives the viewport.

@@ -4,6 +4,7 @@
 #include "InspectorStyle.hpp"
 #include "PreviewCache.hpp"
 #include "QuickLook.hpp"
+#include "Theme.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -75,7 +76,7 @@ QIcon decorated(const QIcon& preview, const QString& table, int children, const 
     inspectorstyle::objectIcon(table).paint(&painter, kind.adjusted(3, 3, -3, -3).toRect());
     if (children > 0) {
         QFont small = font;
-        small.setPointSizeF(9);
+        small.setPointSizeF(theme::points(9));
         small.setWeight(QFont::DemiBold);
         painter.setFont(small);
         const QString text = QString::number(children);

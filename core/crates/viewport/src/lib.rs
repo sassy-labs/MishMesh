@@ -125,6 +125,8 @@ use renderer::{Overlays, Renderer, Resources};
 pub enum NativeSurface {
     /// An AppKit `NSView*` (macOS). Qt's `QWindow::winId()` returns one.
     AppKit { ns_view: NonNull<c_void> },
+    /// A Win32 `HWND` (Windows). Qt's `QWindow::winId()` returns one.
+    Win32 { hwnd: NonNull<c_void> },
 }
 
 /// Errors from setting up or presenting a viewport.
@@ -184,7 +186,13 @@ impl Gpu {
     /// can simply block on it.
     pub async fn new() -> Result<Self, Error> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::PRIMARY;
+        // On Windows, DX12: Qt's Direct3D windows have no redirection bitmap, which Vulkan
+        // drivers can refuse to present to.
+        descriptor.backends = if cfg!(windows) {
+            wgpu::Backends::DX12
+        } else {
+            wgpu::Backends::PRIMARY
+        };
         let instance = wgpu::Instance::new(descriptor);
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -252,6 +260,14 @@ impl Gpu {
             NativeSurface::AppKit { ns_view } => (
                 rwh::RawDisplayHandle::AppKit(rwh::AppKitDisplayHandle::new()),
                 rwh::RawWindowHandle::AppKit(rwh::AppKitWindowHandle::new(ns_view)),
+            ),
+            NativeSurface::Win32 { hwnd } => (
+                rwh::RawDisplayHandle::Windows(rwh::WindowsDisplayHandle::new()),
+                // An HWND is a pointer; non-null, it is a non-zero address.
+                rwh::RawWindowHandle::Win32(rwh::Win32WindowHandle::new(
+                    std::num::NonZeroIsize::new(hwnd.as_ptr().addr().cast_signed())
+                        .expect("a non-null pointer has a non-zero address"),
+                )),
             ),
         };
         // SAFETY: the caller guarantees the window is valid and outlives the surface.

@@ -74,7 +74,9 @@ TimelinePanel::TimelinePanel(DocumentController& controller, QWidget* parent)
     m_filter->setClearButtonEnabled(true);
     inspectorstyle::search(m_filter);
     m_filter->addAction(inspectorstyle::symbol(QStringLiteral("line.3.horizontal.decrease")), QLineEdit::LeadingPosition);
-    m_filter->setFixedWidth(150);
+    // Narrower when the panel is, before the panel squeezes the side panels.
+    m_filter->setMinimumWidth(90);
+    m_filter->setMaximumWidth(150);
 
     auto* controls = new QHBoxLayout(m_controls);
     controls->setContentsMargins(0, 0, 0, 0);

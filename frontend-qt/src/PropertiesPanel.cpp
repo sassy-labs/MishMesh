@@ -4,6 +4,7 @@
 #include "DocumentController.hpp"
 #include "InspectorStyle.hpp"
 #include "InspectorView.hpp"
+#include "Theme.hpp"
 
 #include <QDoubleSpinBox>
 #include <QDragEnterEvent>
@@ -281,9 +282,9 @@ void PropertiesPanel::showDocument()
     if (!path.isEmpty())
         details = QLocale().formattedDataSize(QFileInfo(path).size()) + QStringLiteral(" · ");
     details += counts.isEmpty() ? tr("Empty") : counts.join(QStringLiteral(" · "));
-    m_empty->setText(QStringLiteral("<p style='font-size:13pt; font-weight:600; margin:0'>%1</p>"
+    m_empty->setText(QStringLiteral("<p style='font-size:%3pt; font-weight:600; margin:0'>%1</p>"
                                     "<p style='color:palette(placeholder-text); margin-top:4px'>%2</p>")
-                         .arg(name.toHtmlEscaped(), details));
+                         .arg(name.toHtmlEscaped(), details, QString::number(theme::points(13))));
     // The asset row: there's one per document.
     const QJsonArray assets =
         QJsonDocument::fromJson(mishmesh::toQString(m_controller.document().rows("Asset")).toUtf8()).array();

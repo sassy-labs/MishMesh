@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QAbstractItemView>
 #include <QComboBox>
+#include <QFont>
 #include <QDir>
 #include <QHash>
 #include <QMenu>
@@ -155,6 +156,7 @@ QString styleSheet(const Colors& c, bool dark)
         {QStringLiteral("scroll"), rgba(c.scroll)},
         {QStringLiteral("accent"), c.accent.name()},
         {QStringLiteral("accentSoft"), rgba(accentSoft)},
+        {QStringLiteral("panelFont"), QString::number(points(12))},
         {QStringLiteral("chevron"), glyph(QStringLiteral("chevron-down"), chevronColor, down)},
         {QStringLiteral("chevronRight"), glyph(QStringLiteral("chevron-right"), chevronColor, right)},
         {QStringLiteral("check"), glyph(QStringLiteral("check"), Qt::white, check)},
@@ -163,7 +165,7 @@ QString styleSheet(const Colors& c, bool dark)
         {QStringLiteral("menuRight"), glyph(QStringLiteral("chevron-right"), c.text, right)},
     };
     QString sheet = QStringLiteral(R"(
-OutlinerPanel, OutlinerPanel *, PropertiesPanel, PropertiesPanel *, #BottomPanel, #BottomPanel * { font-size: 12pt; }
+OutlinerPanel, OutlinerPanel *, PropertiesPanel, PropertiesPanel *, #BottomPanel, #BottomPanel * { font-size: $panelFont$pt; }
 QMainWindow::separator { background: $border$; width: 1px; height: 1px; }
 QSplitter::handle { background: $border$; }
 QSplitter#ViewportDivider::handle { background: #141413; }
@@ -342,6 +344,13 @@ void apply(QApplication& app)
     // (Highlight is macOS's paler text-selection colour.)
     const QColor accent = app.palette().color(QPalette::Active, QPalette::Accent);
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+#ifndef Q_OS_MACOS
+    // macOS's 13 px body text, which the layout is drawn for, rather than the platform's (Windows:
+    // Segoe UI at 9 pt, 12 px).
+    QFont font = QApplication::font();
+    font.setPointSizeF(points(13));
+    QApplication::setFont(font);
+#endif
     // MISHMESH_APPEARANCE=dark (or light) overrides the system's, for checking the UI from scripts.
     if (const QString appearance = qEnvironmentVariable("MISHMESH_APPEARANCE"); !appearance.isEmpty())
         QGuiApplication::styleHints()->setColorScheme(appearance == u"dark" ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
