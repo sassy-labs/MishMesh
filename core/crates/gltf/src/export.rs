@@ -10,7 +10,7 @@ use mishmesh_document::{
 };
 use mishmesh_mesh::polygon::{Domain, INDEX_ENCODING};
 use mishmesh_mesh::primitive::{
-    AttributeData, Attributes, ElementKind, Encoding, SharedData, Values,
+    AttributeData, Attributes, ComponentType, ElementKind, Encoding, SharedData, Values,
 };
 use mishmesh_store::{Handle, Read, Row, RowRef, Table};
 use serde_json::{Map, Value};
@@ -135,6 +135,8 @@ struct Exporter<'r, R: Read> {
     bin: Vec<u8>,
     /// Accessor index per shared data, so data shared between objects is written once.
     accessors: HashMap<*const AttributeData, u32>,
+    /// Morph targets' accessors, which may be sparse (ADR-0038).
+    target_accessors: HashMap<*const AttributeData, u32>,
     /// Keep images with an external URI as separate files instead of embedding them.
     external_images: bool,
     files: Files,
@@ -173,6 +175,7 @@ impl<'r, R: Read> Exporter<'r, R> {
             root: json::Root::default(),
             bin: Vec::new(),
             accessors: HashMap::new(),
+            target_accessors: HashMap::new(),
             external_images,
             files: Vec::new(),
             used: std::collections::BTreeSet::new(),
@@ -1140,10 +1143,13 @@ impl<'r, R: Read> Exporter<'r, R> {
                 if crate::khr::needs_quantization(name, data.encoding, target) {
                     self.used.insert(crate::khr::MESH_QUANTIZATION);
                 }
-                (
-                    name.clone(),
-                    self.accessor(data, Usage::Vertex, name == "POSITION"),
-                )
+                let bounds = name == "POSITION";
+                let index = if target {
+                    self.target_accessor(data, bounds)
+                } else {
+                    self.accessor(data, Usage::Vertex, bounds)
+                };
+                (name.clone(), index)
             })
             .collect()
     }
@@ -1267,6 +1273,116 @@ impl<'r, R: Read> Exporter<'r, R> {
         let index = self.write_accessor(data, usage, bounds);
         self.accessors.insert(Arc::as_ptr(data), index);
         index
+    }
+
+    /// A morph target's accessor: sparse when that's smaller, with no data at all when every
+    /// delta is zero, dense otherwise (ADR-0038).
+    fn target_accessor(&mut self, data: &SharedData, bounds: bool) -> u32 {
+        if let Some(&index) = self.target_accessors.get(&Arc::as_ptr(data)) {
+            return index;
+        }
+        let index = self
+            .sparse_accessor(data, bounds)
+            .unwrap_or_else(|| self.accessor(data, Usage::Vertex, bounds));
+        self.target_accessors.insert(Arc::as_ptr(data), index);
+        index
+    }
+
+    /// Writes `data` as a sparse accessor over zeros, if that takes fewer bytes than writing it
+    /// dense as a vertex attribute; `None` otherwise.
+    fn sparse_accessor(&mut self, data: &AttributeData, bounds: bool) -> Option<u32> {
+        let count = data.count();
+        if count == 0 {
+            return None;
+        }
+        let encoding = data.encoding;
+        let components = encoding.kind.components();
+        let changed: Vec<u32> = (0..count)
+            .filter(|&e| {
+                (0..components)
+                    .any(|c| accessor::stored(data.values.get(e * components + c), encoding) != 0.0)
+            })
+            .map(|e| e as u32)
+            .collect();
+        let size = accessor::element_size(encoding);
+        let dense = size.next_multiple_of(4) * count;
+        let index_type = if count <= 256 {
+            ComponentType::U8
+        } else if count <= 65536 {
+            ComponentType::U16
+        } else {
+            ComponentType::U32
+        };
+        let sparse = (changed.len() * index_type.size()).next_multiple_of(4) + changed.len() * size;
+        if !changed.is_empty() && sparse >= dense {
+            return None;
+        }
+        // Bounds cover the zeros the sparse values replace too, and are taken from what a reader
+        // gets back: a `-0.0` left out reads as `0.0`, and the bounds must not change on re-saving.
+        let (min, max) = if bounds {
+            let mut read_back = AttributeData {
+                encoding,
+                values: match &data.values {
+                    Values::F32(v) => Values::F32(vec![0.0; v.len()]),
+                    Values::U32(v) => Values::U32(vec![0; v.len()]),
+                    Values::I32(v) => Values::I32(vec![0; v.len()]),
+                },
+            };
+            for &e in &changed {
+                let range = e as usize * components..(e as usize + 1) * components;
+                match (&mut read_back.values, &data.values) {
+                    (Values::F32(to), Values::F32(from)) => {
+                        to[range.clone()].copy_from_slice(&from[range])
+                    }
+                    (Values::U32(to), Values::U32(from)) => {
+                        to[range.clone()].copy_from_slice(&from[range])
+                    }
+                    (Values::I32(to), Values::I32(from)) => {
+                        to[range.clone()].copy_from_slice(&from[range])
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            let encoded = accessor::encode(&read_back, size);
+            (Some(encoded.min), Some(encoded.max))
+        } else {
+            (None, None)
+        };
+        let sparse = (!changed.is_empty()).then(|| {
+            let indices: Vec<u8> = changed
+                .iter()
+                .flat_map(|&i| match index_type {
+                    ComponentType::U8 => vec![i as u8],
+                    ComponentType::U16 => (i as u16).to_le_bytes().to_vec(),
+                    _ => i.to_le_bytes().to_vec(),
+                })
+                .collect();
+            let values = accessor::encode(&data.gather(&changed), size).bytes;
+            json::Sparse {
+                count: changed.len(),
+                indices: json::SparseIndices {
+                    buffer_view: self.view(&indices, None, None),
+                    byte_offset: 0,
+                    component_type: index_type.gl(),
+                },
+                values: json::SparseValues {
+                    buffer_view: self.view(&values, None, None),
+                    byte_offset: 0,
+                },
+            }
+        });
+        self.root.accessors.push(json::Accessor {
+            buffer_view: None,
+            component_type: encoding.component.gl(),
+            normalized: encoding.normalized,
+            count,
+            kind: encoding.kind.gltf().to_owned(),
+            max,
+            min,
+            sparse,
+            ..Default::default()
+        });
+        Some((self.root.accessors.len() - 1) as u32)
     }
 
     /// Writes an accessor without sharing it: for data that isn't in the document (the cache
