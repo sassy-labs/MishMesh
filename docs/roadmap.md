@@ -81,7 +81,7 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
    typed data as a viewer without them would see it; unknown ones lose their JSON everywhere.*
 4. **Image and buffer storage**: per image, embedded data URI, external file or GLB buffer view,
    instead of only by the file's extension.
-   *2026-12-02 (ADR-0036, Proposed): each image's `storage` (buffer, file or data URI) and the
+   *2026-12-02 (ADR-0036): each image's `storage` (buffer, file or data URI) and the
    asset's `buffer_storage` (`.bin` or inline) are document data, set on open and shown in the
    inspector. File names are made safe and unique.*
 5. **Removing unused objects**: orphaned materials, textures, images, samplers, accessors and

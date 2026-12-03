@@ -1,6 +1,6 @@
 # 0036 — Where a saved file keeps each image and its buffer
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 
 ## Context
