@@ -90,7 +90,7 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
    no scene and everything nothing reaches, as one undo step. Export keeps unused objects by
    design, and accessors aren't stored, so none are ever written unused.*
 6. **Sparse accessors on export**: written dense today; re-sparsify morph targets.
-   *2026-12-03 (ADR-0038, Proposed): each morph target accessor is written with no data, sparse
+   *2026-12-03 (ADR-0038): each morph target accessor is written with no data, sparse
    over zeros, or dense, whichever is smallest, on Save and Export alike.*
 7. **Generating texture coordinates**: projection or unwrap, and deleting an attribute.
 8. **`KHR_audio_emitter`**: stays deferred until ratified (see above).

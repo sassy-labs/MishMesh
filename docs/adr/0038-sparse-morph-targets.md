@@ -1,6 +1,6 @@
 # 0038 — Sparse morph targets on export
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context
