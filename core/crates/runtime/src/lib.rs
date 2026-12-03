@@ -22,6 +22,7 @@
 pub mod anim;
 pub mod bake;
 pub mod brush;
+pub mod cleanup;
 mod command;
 mod commands;
 mod document;

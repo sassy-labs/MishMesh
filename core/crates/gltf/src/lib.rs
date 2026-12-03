@@ -43,6 +43,7 @@ pub mod pointer;
 pub mod spec_gloss;
 mod tables;
 mod tangents;
+mod unused;
 
 use std::fmt;
 
@@ -60,6 +61,7 @@ pub use ktx2::{Ktx2Mode, TextureCompression};
 pub const EDITABLE_MESH: &str = "MISHMESH_editable_mesh";
 pub use import::{Imported, import};
 pub use tables::TABLES;
+pub use unused::{Removed, remove_unused};
 
 /// The root extension holding the timeline's frame rate (ADR-0016): `{"frameRate": 24}`, written
 /// when it isn't the default 30.

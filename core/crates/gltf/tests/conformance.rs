@@ -26,6 +26,7 @@ use std::process::Command;
 use mishmesh_gltf::{
     Compression, ExportOptions, Ktx2Mode, Quantization, TextureCompression, export_glb,
     export_glb_with, export_gltf, extensions_in_use, import, is_own_extension, remove_extension,
+    remove_unused,
 };
 use mishmesh_store::Store;
 use serde::Deserialize;
@@ -79,6 +80,32 @@ fn warning_codes(report: &Report) -> BTreeSet<String> {
         .iter()
         .filter(|m| m.severity == "warning")
         .map(|m| m.code.clone())
+        .collect()
+}
+
+/// Objects the validator reports as unused, of the kinds `remove_unused` removes.
+fn unused_reported(report: &Report) -> Vec<String> {
+    const KINDS: [&str; 9] = [
+        "/nodes/",
+        "/meshes/",
+        "/cameras/",
+        "/skins/",
+        "/materials/",
+        "/textures/",
+        "/samplers/",
+        "/images/",
+        "/animations/",
+    ];
+    report
+        .messages
+        .iter()
+        .filter(|m| m.code == "UNUSED_OBJECT")
+        .filter_map(|m| m.pointer.clone())
+        .filter(|p| {
+            KINDS
+                .iter()
+                .any(|k| p.starts_with(k) && p[k.len()..].parse::<u32>().is_ok())
+        })
         .collect()
 }
 
@@ -262,6 +289,55 @@ fn check(sample: &Sample, samples: &Path, out: &Path) -> (Vec<String>, BTreeSet<
                 "undoing the removal of {name} doesn't give back the document"
             ));
         }
+    }
+
+    // Removing unused objects: still valid, re-opens, and undoes byte-identically.
+    let mut tx = store.begin("Remove Unused");
+    let removed = remove_unused(&mut tx).unwrap();
+    tx.commit();
+    if removed.is_empty() {
+        let left = unused_reported(&glb_report);
+        if !left.is_empty() {
+            problems.push(format!(
+                "nothing unused was found, but the validator reports {left:?}"
+            ));
+        }
+    } else {
+        let bytes = export_glb(&store);
+        let file = directory.join("removed-unused.glb");
+        std::fs::write(&file, &bytes).unwrap();
+        let report = validate(&file);
+        if report.errors > 0 {
+            problems.push(format!(
+                "without unused objects ({removed:?}): {} errors: {}",
+                report.errors,
+                describe(&report)
+            ));
+        }
+        let left = unused_reported(&report);
+        if !left.is_empty() {
+            problems.push(format!(
+                "removing unused objects ({removed:?}) left {left:?}"
+            ));
+        }
+        match load(&file) {
+            Ok(mut again) => {
+                let mut tx = again.begin("Remove Unused");
+                let more = remove_unused(&mut tx).unwrap();
+                tx.commit();
+                if !more.is_empty() {
+                    problems.push(format!("removing unused objects twice removed {more:?}"));
+                }
+            }
+            Err(error) => problems.push(format!("without unused objects, re-import: {error}")),
+        }
+        store.undo();
+        if export_glb(&store) != glb {
+            problems.push(
+                "undoing the removal of unused objects doesn't give back the document".into(),
+            );
+        }
+        println!("unused  {removed:?}");
     }
     let first = store;
 

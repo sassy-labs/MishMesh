@@ -242,6 +242,8 @@ void MainWindow::buildMenus()
     // Blender has no default key for exporting; Cmd+Shift+E (Ctrl+Shift+E) is the usual one.
     file->addAction(tr("&Export…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), this,
                     &MainWindow::exportCopy);
+    // Commands fill it (Remove Unused Objects), as in Blender's File → Clean Up.
+    m_menus[QStringLiteral("File/Clean Up")] = file->addMenu(tr("Clean &Up"));
     file->addSeparator();
     auto* quit = file->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
     quit->setMenuRole(QAction::QuitRole);
