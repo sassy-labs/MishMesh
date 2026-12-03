@@ -20,7 +20,7 @@ if(NOT DEFINED VCPKG_TARGET_TRIPLET AND NOT CMAKE_HOST_WIN32)
 endif()
 
 # The app's version: MAJOR.MINOR from the repository's VERSION file, and the patch number CI counts
-# up for each release (ADR-0037); local builds are .0.
+# up for each release (ADR-0039); local builds are .0.
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" MISHMESH_VERSION_MAJOR_MINOR LIMIT_COUNT 1)
 set(MISHMESH_VERSION_PATCH 0 CACHE STRING "The release's patch number")
 project(MishMeshQt VERSION ${MISHMESH_VERSION_MAJOR_MINOR}.${MISHMESH_VERSION_PATCH} LANGUAGES C CXX)

@@ -14,7 +14,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  # The next release's version (ADR-0037): MAJOR.MINOR from VERSION, the patch one more than the
+  # The next release's version (ADR-0039): MAJOR.MINOR from VERSION, the patch one more than the
   # highest published vMAJOR.MINOR.N tag.
   version:
     name: Version
@@ -180,7 +180,7 @@ jobs:
         run: cmake --build frontend-qt/build/release
 
       # Release packages, from main (or a commit whose message says [package]): the same build tree
-      # reconfigured without the embedded Python, whose runtime isn't bundled yet (ADR-0037). Cargo
+      # reconfigured without the embedded Python, whose runtime isn't bundled yet (ADR-0039). Cargo
       # only rebuilds the binding crate: store-derive's unused syn3 dependency gives syn the feature
       # PyO3 adds, so the two variants share every other crate. CMake recompiles the C++ (the
       # option is a compile definition) and links again.
