@@ -1,4 +1,4 @@
-# 0033 — CI builds on three platforms, icon stand-ins and draft releases
+# 0037 — CI builds on three platforms, icon stand-ins and draft releases
 
 - Status: Proposed
 - Date: 2026-12-02

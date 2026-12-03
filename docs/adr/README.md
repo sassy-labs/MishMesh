@@ -42,7 +42,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0034](0034-mikktspace-tangents.md) | MikkTSpace tangents: drawn when missing, written on export | **Accepted** | — |
 | [0035](0035-listing-and-removing-extensions.md) | Listing and removing glTF extensions | **Accepted** | — |
 | [0036](0036-image-and-buffer-storage.md) | Where a saved file keeps each image and its buffer | **Accepted** | — |
-| [0033](0033-ci-builds-and-draft-releases.md) | CI builds on three platforms, icon stand-ins and draft releases | Proposed | — |
+| [0037](0037-ci-builds-and-draft-releases.md) | CI builds on three platforms, icon stand-ins and draft releases | Proposed | — |
 
 ## Template
 

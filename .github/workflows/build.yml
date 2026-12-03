@@ -14,7 +14,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  # The next release's version (ADR-0033): MAJOR.MINOR from VERSION, the patch one more than the
+  # The next release's version (ADR-0037): MAJOR.MINOR from VERSION, the patch one more than the
   # highest published vMAJOR.MINOR.N tag.
   version:
     name: Version
@@ -165,7 +165,7 @@ jobs:
         run: cmake --build frontend-qt/build/release
 
       # Release packages, from main (or a commit whose message says [package]): a second build without the embedded Python, whose
-      # runtime isn't bundled yet (ADR-0033).
+      # runtime isn't bundled yet (ADR-0037).
       - name: Release build
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         # Not bash for the build: on Windows, Git's /usr/bin/link would shadow MSVC's link.exe.

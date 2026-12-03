@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packages a release build of the Qt app for the platform it runs on, with Qt bundled (ADR-0033):
+# Packages a release build of the Qt app for the platform it runs on, with Qt bundled (ADR-0037):
 # macOS a .dmg (macdeployqt), Windows a .zip (Qt's DLLs and plugins copied in), Linux an AppImage
 # (linuxdeploy).
 # Without the embedded Python for now: its runtime isn't bundled yet.
