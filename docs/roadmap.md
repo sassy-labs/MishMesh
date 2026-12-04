@@ -117,6 +117,10 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
     JSON-LD packet becomes the document's metadata if it has none.*
 12. **Restructuring meshes**: join meshes, join primitives, split primitives into meshes, replace a
     material everywhere it's used.
+    *2026-12-04 (ADR-0044, Proposed): Node → Join (Ctrl+J) moves the selected meshes into the
+    active node's; Join Primitives merges equal primitives (or polygon slots); Separate
+    Primitives (P) gives each primitive a node of its own; the asset browser's Replace With
+    swaps a material everywhere.*
 13. **Node transforms**: apply a node's transform to its geometry; store it as TRS or a matrix.
 14. **Cameras**: a camera from the current view, and Add → Camera.
 15. **Animation**: remove redundant keys, retarget a skinned animation to another skeleton.

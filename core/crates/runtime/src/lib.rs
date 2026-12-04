@@ -46,6 +46,7 @@ pub mod posed;
 pub mod preview;
 pub mod progress;
 pub mod reflect;
+pub mod restructure;
 pub mod scenes;
 mod selection;
 mod session;

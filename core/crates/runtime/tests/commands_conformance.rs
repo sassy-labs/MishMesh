@@ -208,6 +208,41 @@ fn import(document: &mut Document) -> Vec<String> {
     problems
 }
 
+/// Restructuring meshes (ADR-0044): joins the meshed nodes, joins equal primitives, separates
+/// them again, and replaces one material with another. A refusal (skins or morph
+/// targets that differ, nothing to separate or join) leaves the document as it was.
+fn restructure(document: &mut Document) -> Vec<String> {
+    let meshed = |document: &Document| -> Vec<_> {
+        let read = document.store();
+        read.rows::<doc::Node>()
+            .filter(|&n| read.get(doc::Node::MESH, n).unwrap().is_some())
+            .collect()
+    };
+    let nodes = meshed(document);
+    if nodes.len() > 1 {
+        document.select(&nodes, SelectMode::Replace);
+        let _ = document.run("node.join", &json!({}));
+    }
+    let nodes = meshed(document);
+    if !nodes.is_empty() {
+        document.select(&nodes, SelectMode::Replace);
+        let _ = document.run("mesh.join_primitives", &json!({}));
+        let nodes = meshed(document);
+        document.select(&nodes, SelectMode::Replace);
+        let _ = document.run("node.separate", &json!({}));
+    }
+    let materials: Vec<_> = document.store().rows::<doc::Material>().take(2).collect();
+    if let [from, to] = materials[..]
+        && let Err(e) = document.run(
+            "material.replace",
+            &json!({"from": mishmesh_runtime::pack(from), "to": mishmesh_runtime::pack(to)}),
+        )
+    {
+        return vec![format!("replacing a material: {e}")];
+    }
+    Vec::new()
+}
+
 fn run_all(folder: &str, edit: fn(&mut Document) -> Vec<String>) {
     let samples = root().join("crates/gltf/tests/samples");
     let manifest: Vec<Value> = serde_json::from_slice(
@@ -253,6 +288,12 @@ fn sample_models_validate_after_copying_and_pasting() {
 #[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
 fn sample_models_validate_after_importing() {
     run_all("import", import);
+}
+
+#[test]
+#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
+fn sample_models_validate_after_restructuring() {
+    run_all("restructure", restructure);
 }
 
 #[test]

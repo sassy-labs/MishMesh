@@ -214,8 +214,9 @@ pub fn promote(primitives: &[PromoteInput]) -> PolygonMesh {
     mesh
 }
 
-/// Triangles of a triangle-mode primitive, as vertex index triples.
-fn triangles(mode: PrimitiveMode, source: &[u32]) -> Vec<[u32; 3]> {
+/// The triangles of a triangle list, strip or fan over `source` vertex indices, wound as the
+/// primitive winds them; none for other modes.
+pub fn triangles(mode: PrimitiveMode, source: &[u32]) -> Vec<[u32; 3]> {
     let n = source.len();
     match mode {
         PrimitiveMode::Triangles => source.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),

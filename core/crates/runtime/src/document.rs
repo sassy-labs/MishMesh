@@ -152,6 +152,7 @@ impl Document {
         crate::duplicate::register(&mut commands);
         crate::clipboard::register(&mut commands);
         crate::import::register(&mut commands);
+        crate::restructure::register(&mut commands);
         crate::uv::register(&mut commands);
         crate::bake::register(&mut commands);
         crate::images::register(&mut commands);

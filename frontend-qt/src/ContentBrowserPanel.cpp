@@ -613,6 +613,24 @@ void ContentBrowserPanel::contextMenu(const QPoint& at)
                 menu.addSeparator();
             }
         }
+        if (table == QLatin1String("Material")) {
+            // Remap Users, as Blender has it: every primitive, slot and variant using this
+            // material uses the chosen one (ADR-0044).
+            QMenu* replace = menu.addMenu(tr("Replace With"));
+            const QJsonArray materials = QJsonDocument::fromJson(
+                mishmesh::toQString(m_controller.document().rows("Material")).toUtf8()).array();
+            for (const QJsonValue& material : materials) {
+                const quint64 other = quint64(material[QStringLiteral("row")].toInteger());
+                if (other == row)
+                    continue;
+                replace->addAction(material[QStringLiteral("title")].toString(), this, [this, row, other] {
+                    m_controller.run(QStringLiteral("material.replace"),
+                                     {{"from", QString::number(row)}, {"to", QString::number(other)}});
+                });
+            }
+            replace->setEnabled(!replace->isEmpty() && m_controller.document().can_run("material.replace"));
+            menu.addSeparator();
+        }
         if (table == QLatin1String("Animation"))
             menu.addAction(tr("Open in Timeline"), this, [this, table, row] { open(table, row); });
         if (table == QLatin1String("Scene")) {

@@ -319,6 +319,21 @@ void OutlinerPanel::contextMenu(QTreeWidgetItem* item, const QPoint& global)
         target();
         m_controller.run(QStringLiteral("node.duplicate_linked"));
     });
+    // Restructuring meshes (ADR-0044); Join needs the other nodes selected as well.
+    menu.addSeparator();
+    const std::pair<const char*, QString> restructuring[] = {
+        {"node.join", tr("Join")},
+        {"mesh.join_primitives", tr("Join Primitives")},
+        {"node.separate", tr("Separate Primitives")},
+    };
+    for (const auto& [id, label] : restructuring) {
+        QAction* action = menu.addAction(label, this, [this, target, id] {
+            target();
+            m_controller.run(QString::fromLatin1(id));
+        });
+        action->setEnabled(m_controller.document().can_run(id) || QLatin1String(id) != QLatin1String("node.join"));
+    }
+    menu.addSeparator();
     menu.addAction(inspectorstyle::symbol(QStringLiteral("trash")), tr("Delete"), this, [this, target] {
         target();
         m_controller.run(QStringLiteral("node.delete"));

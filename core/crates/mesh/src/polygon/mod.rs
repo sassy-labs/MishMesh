@@ -41,7 +41,7 @@ pub use derive::{DerivedPrimitive, Sources, derive, derive_with_sources, refresh
 pub use edit::SelectOp;
 pub use flat::{FlatAttribute, FlatMesh, INDEX_ENCODING};
 pub use loop_cut::EdgeRing;
-pub use promote::{PromoteInput, promote};
+pub use promote::{PromoteInput, promote, triangles};
 pub use slice::{BisectClear, CutPoint, KnifeView};
 
 use std::sync::Arc;
