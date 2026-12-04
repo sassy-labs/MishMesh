@@ -176,6 +176,38 @@ fn copy_and_paste(document: &mut Document) -> Vec<String> {
     problems
 }
 
+/// File → Import (ADR-0043): BoxTextured's model and materials into the sample, then the sample's
+/// own, as a document already holding it would.
+fn import(document: &mut Document) -> Vec<String> {
+    let mut problems = Vec::new();
+    let box_textured =
+        std::fs::read(root().join("crates/gltf/tests/samples/BoxTextured/BoxTextured.glb"))
+            .unwrap();
+    let own = document.export_glb();
+    // A file without nodes or materials is refused; that's no problem.
+    let (nodes, materials) = (
+        document.store().count::<doc::SceneRoot>() > 0,
+        document.store().count::<doc::Material>() > 0,
+    );
+    for (what, bytes, has_nodes, has_materials) in [
+        ("BoxTextured", &box_textured, true, true),
+        ("itself", &own, nodes, materials),
+    ] {
+        let data = json!({"data": mishmesh_gltf::base64_encode(bytes)});
+        if let Err(e) = document.run("import.model", &data)
+            && has_nodes
+        {
+            problems.push(format!("importing {what}'s model: {e}"));
+        }
+        if let Err(e) = document.run("import.materials", &data)
+            && has_materials
+        {
+            problems.push(format!("importing {what}'s materials: {e}"));
+        }
+    }
+    problems
+}
+
 fn run_all(folder: &str, edit: fn(&mut Document) -> Vec<String>) {
     let samples = root().join("crates/gltf/tests/samples");
     let manifest: Vec<Value> = serde_json::from_slice(
@@ -215,6 +247,12 @@ fn sample_models_validate_after_duplicating() {
 #[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
 fn sample_models_validate_after_copying_and_pasting() {
     run_all("clipboard", copy_and_paste);
+}
+
+#[test]
+#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
+fn sample_models_validate_after_importing() {
+    run_all("import", import);
 }
 
 #[test]

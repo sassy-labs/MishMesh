@@ -35,6 +35,7 @@ pub mod extensions;
 pub mod files;
 pub mod fitting;
 pub mod images;
+pub mod import;
 pub mod inspector;
 pub mod math;
 pub mod modeling;

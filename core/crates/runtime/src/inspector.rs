@@ -779,12 +779,15 @@ pub(crate) fn fresh_name(read: &impl Read, table: &str, base: &str) -> String {
         .expect("some number is free")
 }
 
-/// The MIME type of PNG or JPEG bytes, the image formats core glTF allows.
+/// The MIME type of PNG or JPEG bytes, the image formats core glTF allows, or of WebP bytes
+/// (`EXT_texture_webp`).
 fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         Some("image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
     } else {
         None
     }
@@ -817,12 +820,13 @@ fn with_at(value: Dynamic, path: &[String], leaf: Dynamic) -> Result<Dynamic, Co
 /// ```json
 /// {"table": "Material", "name": "Brass",
 ///  "assign": {"table": "Primitive", "row": id, "column": "material"}}
-/// {"table": "Texture", "image": {"data": "<base64 PNG or JPEG>", "name": "wood"},
+/// {"table": "Texture", "image": {"data": "<base64 PNG, JPEG or WebP>", "name": "wood"},
 ///  "assign": {"table": "Material", "row": id, "column": "base_color_texture", "path": ["texture"]}}
 /// {"table": "Light", "link": {"table": "NodeLight", "owner": node id}}
 /// ```
 ///
-/// `table` is one of Scene, Material, Texture (with its image, embedded), Sampler, Camera or Light. The
+/// `table` is one of Scene, Material, Texture (with its image, embedded; a WebP one as its
+/// `EXT_texture_webp` source), Sampler, Camera or Light. The
 /// name defaults to the table's, numbered if taken. `assign` sets a reference column, or a field
 /// within one by `path` (an empty texture slot gets a texture reference); `link` gives a node
 /// that has none the new light. Both are optional.
@@ -944,7 +948,7 @@ impl Command for NewObject {
                         CommandError::InvalidArguments("`image.data` must be base64".into())
                     })?;
                 let mime = image_mime(&bytes).ok_or_else(|| {
-                    CommandError::InvalidArguments("images must be PNG or JPEG".into())
+                    CommandError::InvalidArguments("images must be PNG, JPEG or WebP".into())
                 })?;
                 let base = given
                     .or_else(|| image.get("name").and_then(Value::as_str))
@@ -956,12 +960,20 @@ impl Command for NewObject {
                     ..Default::default()
                 });
                 let name = Some(fresh_name(tx, table, base));
-                tx.insert_row(doc::Texture {
+                // WebP is the texture's `EXT_texture_webp` source, not its core one.
+                let webp = mime == "image/webp";
+                let texture = tx.insert_row(doc::Texture {
                     name,
-                    source: Some(source),
+                    source: (!webp).then_some(source),
                     ..Default::default()
-                })
-                .row()
+                });
+                if webp {
+                    tx.insert_row(doc::TextureWebp {
+                        texture: Some(texture),
+                        source: Some(source),
+                    });
+                }
+                texture.row()
             }
         };
         let handle = Dynamic::Handle {

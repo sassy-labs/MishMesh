@@ -223,6 +223,9 @@ mod ffi {
 
         /// Opens a `.gltf` or `.glb` file; referenced files load from its directory.
         fn open_document(path: &str) -> Result<Box<Document>>;
+        /// A `.gltf` or `.glb` file, with the files it references, packed into one glTF binary for
+        /// `import.model` and `import.materials` (ADR-0043).
+        fn package_gltf_file(path: &str) -> Result<Vec<u8>>;
 
         /// Saves as `.glb` or `.gltf` (by extension). A `.gltf` gets its `.bin` and external
         /// images written next to it.
@@ -1166,6 +1169,10 @@ fn new_document() -> Box<Document> {
 
 fn open_document(path: &str) -> Result<Box<Document>, String> {
     mishmesh_runtime::files::open(std::path::Path::new(path)).map(Document::wrap)
+}
+
+fn package_gltf_file(path: &str) -> Result<Vec<u8>, String> {
+    mishmesh_runtime::import::package_file(std::path::Path::new(path))
 }
 
 fn default_export_settings() -> ffi::ExportSettings {

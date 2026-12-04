@@ -244,6 +244,12 @@ void MainWindow::buildMenus()
             m_controller->save(m_controller->path());
     });
     file->addAction(tr("Save &As…"), QKeySequence::SaveAs, this, &MainWindow::saveAs);
+    // Into the open document, as Blender's File → Import (which has no keys either).
+    auto* import = file->addMenu(tr("&Import"));
+    m_importModel = import->addAction(tr("&Model…"), this, [this] { importModel(false); });
+    m_importMaterials = import->addAction(tr("M&aterials…"), this, [this] { importModel(true); });
+    import->addAction(tr("&Image…"), this, &MainWindow::importImages);
+    import->addAction(tr("&XMP Metadata…"), this, &MainWindow::importXmp);
     // Blender has no default key for exporting; Cmd+Shift+E (Ctrl+Shift+E) is the usual one.
     file->addAction(tr("&Export…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), this,
                     &MainWindow::exportCopy);
@@ -1288,6 +1294,92 @@ void MainWindow::paste()
     m_controller->endInteraction();
 }
 
+// The rows of `table`, for finding what a command made.
+static QList<quint64> rowsOf(const mishmesh::Document& document, const QString& table)
+{
+    QList<quint64> rows;
+    const QJsonArray list = QJsonDocument::fromJson(
+        mishmesh::toQString(document.rows(table.toStdString())).toUtf8()).array();
+    for (const QJsonValue& item : list)
+        rows << quint64(item[QStringLiteral("row")].toInteger());
+    return rows;
+}
+
+void MainWindow::importModel(bool materials)
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, materials ? tr("Import Materials") : tr("Import Model"), QString(), FileFilter);
+    if (path.isEmpty())
+        return;
+    QByteArray bytes;
+    try {
+        const rust::Vec<std::uint8_t> package = mishmesh::package_gltf_file(path.toStdString());
+        bytes = QByteArray(reinterpret_cast<const char*>(package.data()), qsizetype(package.size()));
+    } catch (const rust::Error& e) {
+        QMessageBox::warning(this, tr("Import"), tr("Could not read %1:\n%2").arg(path, QString::fromUtf8(e.what())));
+        return;
+    }
+    const QJsonObject args{{"data", QString::fromLatin1(bytes.toBase64())}};
+    if (!materials) {
+        m_controller->beginInteraction(tr("Import Model"));
+        m_controller->run(QStringLiteral("import.model"), args);
+        m_controller->endInteraction();
+        return;
+    }
+    const QString table = QStringLiteral("Material");
+    const QList<quint64> before = rowsOf(m_controller->document(), table);
+    m_controller->beginInteraction(tr("Import Materials"));
+    const bool imported = m_controller->run(QStringLiteral("import.materials"), args);
+    m_controller->endInteraction();
+    if (!imported || !m_browser)
+        return;
+    QList<quint64> made = rowsOf(m_controller->document(), table);
+    made.removeIf([&before](quint64 row) { return before.contains(row); });
+    if (!made.isEmpty())
+        m_browser->showReceived(table, made.last());
+    else
+        statusBar()->showMessage(tr("The document has these materials already."), 4000);
+}
+
+void MainWindow::importImages()
+{
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Import Images"), QString(),
+                                                            tr("Images (*.png *.jpg *.jpeg *.webp)"));
+    if (files.isEmpty())
+        return;
+    m_controller->beginInteraction(files.size() == 1 ? tr("Import Image") : tr("Import Images"));
+    const QList<quint64> made = objectdrag::addTextures(*m_controller, files);
+    m_controller->endInteraction();
+    if (!made.isEmpty() && m_browser)
+        m_browser->showReceived(QStringLiteral("Texture"), made.last());
+}
+
+void MainWindow::importXmp()
+{
+    const QString path = QFileDialog::getOpenFileName(this, tr("Import XMP Metadata"), QString(),
+                                                      tr("JSON-LD (*.jsonld *.json)"));
+    if (path.isEmpty())
+        return;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, tr("Import"), tr("Could not read %1:\n%2").arg(path, file.errorString()));
+        return;
+    }
+    QJsonParseError error;
+    const QJsonDocument json = QJsonDocument::fromJson(file.readAll(), &error);
+    if (!json.isObject()) {
+        QMessageBox::warning(this, tr("Import"),
+                             tr("%1 isn't a JSON-LD object:\n%2").arg(path, error.errorString()));
+        return;
+    }
+    m_controller->beginInteraction(tr("Import XMP Metadata"));
+    const bool imported = m_controller->run(QStringLiteral("import.xmp"), {{"packet", json.object()}});
+    m_controller->endInteraction();
+    const QList<quint64> packets = rowsOf(m_controller->document(), QStringLiteral("XmpPacket"));
+    if (imported && m_browser && !packets.isEmpty())
+        m_browser->showReceived(QStringLiteral("XmpPacket"), packets.last());
+}
+
 void MainWindow::updateActions()
 {
     const mishmesh::Document& document = m_controller->document();
@@ -1305,6 +1397,8 @@ void MainWindow::updateActions()
         m_copy->setEnabled(asset || document.can_run("node.duplicate"));
         m_cut->setEnabled(!asset && document.can_run("node.delete"));
         m_paste->setEnabled(pastable && document.can_run("node.paste"));
+        m_importModel->setEnabled(document.can_run("import.model"));
+        m_importMaterials->setEnabled(document.can_run("import.materials"));
     }
     for (const mishmesh::CommandInfo& info : document.commands()) {
         if (QAction* action = m_commands.value(mishmesh::toQString(info.id))) {

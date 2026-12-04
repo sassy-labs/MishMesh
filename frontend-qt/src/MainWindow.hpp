@@ -71,6 +71,11 @@ private:
     bool copiesAsset() const;
     void copy(bool cut);
     void paste();
+    // File → Import (ADR-0043): a model or materials from a glTF, images as textures, or XMP
+    // metadata, each into the open document as one undo step.
+    void importModel(bool materials);
+    void importImages();
+    void importXmp();
     // Lists the document's material variants in View → Material Variant, the shown one checked.
     void updateVariants();
     // Offers to save unsaved changes; false if the user cancelled.
@@ -100,6 +105,8 @@ private:
     QAction* m_cut = nullptr;
     QAction* m_copy = nullptr;
     QAction* m_paste = nullptr;
+    QAction* m_importModel = nullptr;
+    QAction* m_importMaterials = nullptr;
     QAction* m_save = nullptr;
     // Show and hide the left, right and bottom panels.
     // The toolbar, when it's also the title bar (macOS).
