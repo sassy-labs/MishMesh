@@ -109,11 +109,26 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
           key: app
           cache-targets: false
+      # Corrosion's Cargo output (in the CMake build tree, which rust-cache doesn't know of): without
+      # it every run compiles the core's ~300 crates in release, most of a Windows build. Saved
+      # from main only, where branches find it too, so branch runs don't crowd vcpkg's packages
+      # out of the 10 GB of caches. Its folder is named after core/Cargo.toml's path, which the
+      # runners keep the same.
+      - name: Restore Cargo build
+        id: cargo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: frontend-qt/build/release/cargo
+          key: cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-
+            cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-
 
       # vcpkg at the manifest's baseline, so the versions it picks match a local checkout's.
       - name: vcpkg
@@ -163,19 +178,26 @@ jobs:
           key: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
       - name: Build
         run: cmake --build frontend-qt/build/release
+      - name: Save Cargo build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: frontend-qt/build/release/cargo
+          key: cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
 
-      # Release packages, from main (or a commit whose message says [package]): a second build without the embedded Python, whose
-      # runtime isn't bundled yet (ADR-0037).
+      # Release packages, from main (or a commit whose message says [package]): the same build tree
+      # reconfigured without the embedded Python, whose runtime isn't bundled yet (ADR-0037). Cargo
+      # then rebuilds only the crates whose features change, not the whole core.
       - name: Release build
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         # Not bash for the build: on Windows, Git's /usr/bin/link would shadow MSVC's link.exe.
         run: |
-          cmake --preset release -S frontend-qt -B frontend-qt/build/package -DMISHMESH_PYTHON=OFF -DMISHMESH_VERSION_PATCH=${{ needs.version.outputs.patch }}
-          cmake --build frontend-qt/build/package
+          cmake --preset release -S frontend-qt -DMISHMESH_PYTHON=OFF -DMISHMESH_VERSION_PATCH=${{ needs.version.outputs.patch }}
+          cmake --build frontend-qt/build/release
       - name: Bundle
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         shell: bash
-        run: scripts/package.sh frontend-qt/build/package ${{ needs.version.outputs.version }} dist
+        run: scripts/package.sh frontend-qt/build/release ${{ needs.version.outputs.version }} dist
       - name: Upload package
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         uses: actions/upload-artifact@v4
