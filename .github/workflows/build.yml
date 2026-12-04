@@ -180,9 +180,10 @@ jobs:
         run: cmake --build frontend-qt/build/release
 
       # Release packages, from main (or a commit whose message says [package]): the same build tree
-      # reconfigured without the embedded Python, whose runtime isn't bundled yet (ADR-0037). That
-      # changes syn's features (pyo3 adds extra-traits), so every proc-macro and most of the core
-      # build again, unless the cached Cargo build already holds that variant too.
+      # reconfigured without the embedded Python, whose runtime isn't bundled yet (ADR-0037). Cargo
+      # only rebuilds the binding crate: store-derive's unused syn3 dependency gives syn the feature
+      # PyO3 adds, so the two variants share every other crate. CMake recompiles the C++ (the
+      # option is a compile definition) and links again.
       - name: Release build
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         # Not bash for the build: on Windows, Git's /usr/bin/link would shadow MSVC's link.exe.
