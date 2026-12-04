@@ -17,7 +17,8 @@ would be blank or fall back to text. Nothing produced a build someone else could
    saved even when the app fails and only when vcpkg built something new, so Qt is built once per
    platform, not per run. Corrosion's Cargo output (in the CMake build tree) is cached too, saved
    from `main` and restored on every branch, so a run recompiles the core's own crates rather than
-   its ~300 dependencies; the package build reconfigures the same tree rather than a second one.
+   its ~300 dependencies; the package build reconfigures the same tree rather than a second one,
+   and the cache, saved after it, holds both its variant and the Python one.
 2. **Lucide icons stand in for SF Symbols** off macOS. `scripts/fetch-icons.py` saves a Lucide icon
    (ISC) under each symbol's name in `frontend-qt/resources/icons`; `inspectorstyle::symbol` uses
    the SF Symbol where the system has it and the stand-in otherwise, drawn in the palette's text

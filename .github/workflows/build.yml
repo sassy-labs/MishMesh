@@ -178,16 +178,11 @@ jobs:
           key: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
       - name: Build
         run: cmake --build frontend-qt/build/release
-      - name: Save Cargo build
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
-        with:
-          path: frontend-qt/build/release/cargo
-          key: cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
 
       # Release packages, from main (or a commit whose message says [package]): the same build tree
-      # reconfigured without the embedded Python, whose runtime isn't bundled yet (ADR-0037). Cargo
-      # then rebuilds only the crates whose features change, not the whole core.
+      # reconfigured without the embedded Python, whose runtime isn't bundled yet (ADR-0037). That
+      # changes syn's features (pyo3 adds extra-traits), so every proc-macro and most of the core
+      # build again, unless the cached Cargo build already holds that variant too.
       - name: Release build
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         # Not bash for the build: on Windows, Git's /usr/bin/link would shadow MSVC's link.exe.
@@ -198,6 +193,13 @@ jobs:
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         shell: bash
         run: scripts/package.sh frontend-qt/build/release ${{ needs.version.outputs.version }} dist
+      # After the release build, so the cache holds both variants of the core.
+      - name: Save Cargo build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: frontend-qt/build/release/cargo
+          key: cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
       - name: Upload package
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         uses: actions/upload-artifact@v4
