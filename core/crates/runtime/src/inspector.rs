@@ -16,7 +16,7 @@
 //! attached to it, for one of its users) and `object.new` (see [`NewObject`]).
 
 use mishmesh_store::{
-    Dynamic, Handle, Hint, Read, Row, RowRef, TableClass, TableId, TableInfo, Transaction,
+    Dynamic, Handle, Hint, Read, RowRef, TableClass, TableId, TableInfo, Transaction,
 };
 use serde_json::{Value, json};
 
@@ -25,7 +25,7 @@ use crate::posed::Posed;
 use crate::reflect::to_json;
 
 /// Packs a row reference the way handles are written in JSON.
-fn packed(row: RowRef) -> u64 {
+pub(crate) fn packed(row: RowRef) -> u64 {
     u64::from(row.index) << 32 | u64::from(row.generation)
 }
 
@@ -623,66 +623,9 @@ fn store(error: mishmesh_store::StoreError) -> CommandError {
     CommandError::InvalidArguments(error.to_string())
 }
 
-/// Copies a row of a typed table.
-fn copy<T: Row + Clone>(tx: &mut Transaction<'_>, row: RowRef) -> Result<RowRef, CommandError> {
-    let handle = Handle::<T>::from_row(row);
-    let copy = tx.get_row(handle).map_err(store)?;
-    Ok(tx.insert_row(copy).row())
-}
-
-/// Copies a row, typed where the table is one of the document's (their bulk data can't go
-/// through reflection), else column by column.
+/// Copies a row of any table.
 fn copy_row(tx: &mut Transaction<'_>, table: TableId, row: RowRef) -> Result<RowRef, CommandError> {
-    use mishmesh_document as doc;
-    let name = tx
-        .schema()
-        .find(|t| t.id == table)
-        .map(|t| t.name)
-        .unwrap_or_default();
-    macro_rules! typed {
-        ($($table:ident),*) => {
-            match name {
-                $(stringify!($table) => return copy::<doc::$table>(tx, row),)*
-                _ => {}
-            }
-        };
-    }
-    typed!(
-        Mesh,
-        Primitive,
-        Material,
-        Light,
-        Camera,
-        Skin,
-        SkinJoint,
-        Texture,
-        Sampler,
-        Image,
-        MaterialIor,
-        MaterialSpecular,
-        MaterialClearcoat,
-        MaterialSheen,
-        MaterialTransmission,
-        MaterialVolume,
-        MaterialIridescence,
-        MaterialAnisotropy,
-        MaterialDispersion,
-        MaterialDiffuseTransmission,
-        MaterialEmissiveStrength,
-        MaterialUnlit,
-        VariantMapping,
-        PrimitiveSplats
-    );
-    let columns = tx
-        .schema()
-        .find(|t| t.id == table)
-        .map_or(0, |t| t.columns.len());
-    let copy = tx.insert_dynamic(table).map_err(store)?;
-    for column in 0..columns as u16 {
-        let value = tx.reflect(table, row, column).map_err(store)?;
-        tx.set_dynamic(table, copy, column, &value).map_err(store)?;
-    }
-    Ok(copy)
+    tx.copy_row(table, row).map_err(store)
 }
 
 /// Copies a row and, recursively, the rows attached to it (pointing the copies at the copy).
@@ -691,7 +634,18 @@ pub(crate) fn copy_with_attached(
     table: TableId,
     row: RowRef,
 ) -> Result<RowRef, CommandError> {
+    copy_recording(tx, table, row, &mut Vec::new())
+}
+
+/// [`copy_with_attached`], adding every row it makes to `made` (the copy first).
+pub(crate) fn copy_recording(
+    tx: &mut Transaction<'_>,
+    table: TableId,
+    row: RowRef,
+    made: &mut Vec<(TableId, RowRef)>,
+) -> Result<RowRef, CommandError> {
     let copy = copy_row(tx, table, row)?;
+    made.push((table, copy));
     let name = tx
         .schema()
         .find(|t| t.id == table)
@@ -705,7 +659,7 @@ pub(crate) fn copy_with_attached(
         .collect();
     for (other, rows) in others {
         for attached in rows {
-            let attached_copy = copy_with_attached(tx, other, attached)?;
+            let attached_copy = copy_recording(tx, other, attached, made)?;
             tx.set_dynamic(
                 other,
                 attached_copy,

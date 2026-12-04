@@ -28,6 +28,7 @@ mod command;
 mod commands;
 mod document;
 pub mod drop;
+pub mod duplicate;
 pub mod edit;
 pub mod extensions;
 pub mod files;

@@ -1,15 +1,15 @@
-//! Generating UVs and removing attributes on every Khronos sample model (ADR-0040): the saved
-//! result must still validate with no errors.
+//! Editing commands run on every Khronos sample model: the saved result must still validate
+//! with no errors. Generating UVs and removing attributes (ADR-0040), duplicating (ADR-0041).
 //!
 //! ```sh
-//! cargo test --release -p mishmesh-runtime --test attributes_conformance -- --ignored --nocapture
+//! cargo test --release -p mishmesh-runtime --test commands_conformance -- --ignored --nocapture
 //! ```
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mishmesh_document as doc;
-use mishmesh_runtime::{Document, pack};
+use mishmesh_runtime::{Document, SelectMode, pack};
 use mishmesh_store::Read;
 use serde_json::{Value, json};
 
@@ -61,9 +61,8 @@ fn errors(file: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Generates a new UV set on every mesh with faces, then removes every attribute each mesh's
-/// first primitive has that the command allows, last name first; returns the problems.
-fn check(file: &Path, out: &Path) -> Vec<String> {
+/// Opens `file`, runs `edit` on it, saves it to `out` and validates it; returns the problems.
+fn check(file: &Path, out: &Path, edit: impl Fn(&mut Document) -> Vec<String>) -> Vec<String> {
     let bytes = std::fs::read(file).unwrap();
     let directory = file.parent().unwrap().to_owned();
     let mut resolve =
@@ -71,6 +70,20 @@ fn check(file: &Path, out: &Path) -> Vec<String> {
     let Ok(mut document) = Document::open(&bytes, &mut resolve) else {
         return Vec::new();
     };
+    let mut problems = edit(&mut document);
+    std::fs::create_dir_all(out).unwrap();
+    let saved = out.join(format!(
+        "{}.glb",
+        file.file_stem().unwrap().to_string_lossy()
+    ));
+    std::fs::write(&saved, document.export_glb()).unwrap();
+    problems.extend(errors(&saved));
+    problems
+}
+
+/// Generates a new UV set on every mesh with faces, then removes every attribute each mesh's
+/// first primitive has that the command allows, last name first.
+fn generate_and_remove(document: &mut Document) -> Vec<String> {
     let mut problems = Vec::new();
     let meshes: Vec<_> = document.store().rows::<doc::Mesh>().collect();
     for &mesh in &meshes {
@@ -107,30 +120,42 @@ fn check(file: &Path, out: &Path) -> Vec<String> {
             }
         }
     }
-    std::fs::create_dir_all(out).unwrap();
-    let saved = out.join(format!(
-        "{}.glb",
-        file.file_stem().unwrap().to_string_lossy()
-    ));
-    std::fs::write(&saved, document.export_glb()).unwrap();
-    problems.extend(errors(&saved));
     problems
 }
 
-#[test]
-#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
-fn sample_models_validate_after_generating_and_removing() {
+/// Duplicates every node in the scenes (the roots, with their subtrees), then the copies again
+/// linked.
+fn duplicate(document: &mut Document) -> Vec<String> {
+    let read = document.store();
+    let roots: Vec<_> = read
+        .rows::<doc::SceneRoot>()
+        .filter_map(|r| *read.get(doc::SceneRoot::NODE, r).unwrap())
+        .collect();
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    document.select(&roots, SelectMode::Replace);
+    for command in ["node.duplicate", "node.duplicate_linked"] {
+        if let Err(e) = document.run(command, &json!({})) {
+            problems.push(format!("{command}: {e}"));
+        }
+    }
+    problems
+}
+
+fn run_all(folder: &str, edit: fn(&mut Document) -> Vec<String>) {
     let samples = root().join("crates/gltf/tests/samples");
     let manifest: Vec<Value> = serde_json::from_slice(
         &std::fs::read(samples.join("manifest.json")).expect("run scripts/fetch-gltf-samples.py"),
     )
     .unwrap();
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("attributes");
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(folder);
     let _ = std::fs::remove_dir_all(&out);
     let mut failures = Vec::new();
     for sample in &manifest {
         let name = sample["name"].as_str().unwrap();
-        let problems = check(&samples.join(sample["file"].as_str().unwrap()), &out);
+        let problems = check(&samples.join(sample["file"].as_str().unwrap()), &out, edit);
         println!(
             "{:>6}  {name}",
             if problems.is_empty() { "ok" } else { "FAILED" }
@@ -146,4 +171,16 @@ fn sample_models_validate_after_generating_and_removing() {
         manifest.len(),
         failures.join("\n")
     );
+}
+
+#[test]
+#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
+fn sample_models_validate_after_duplicating() {
+    run_all("duplicate", duplicate);
+}
+
+#[test]
+#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
+fn sample_models_validate_after_generating_and_removing() {
+    run_all("attributes", generate_and_remove);
 }

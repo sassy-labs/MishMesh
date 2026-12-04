@@ -309,6 +309,16 @@ void OutlinerPanel::contextMenu(QTreeWidgetItem* item, const QPoint& global)
     }
     components->setEnabled(!components->isEmpty());
     menu.addSeparator();
+    // Duplicating (ADR-0041): the node and its subtree, with their own meshes or sharing them.
+    menu.addAction(inspectorstyle::symbol(QStringLiteral("plus.square.on.square")), tr("Duplicate"), this,
+                   [this, target] {
+                       target();
+                       m_controller.run(QStringLiteral("node.duplicate"));
+                   });
+    menu.addAction(tr("Duplicate Linked"), this, [this, target] {
+        target();
+        m_controller.run(QStringLiteral("node.duplicate_linked"));
+    });
     menu.addAction(inspectorstyle::symbol(QStringLiteral("trash")), tr("Delete"), this, [this, target] {
         target();
         m_controller.run(QStringLiteral("node.delete"));

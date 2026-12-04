@@ -597,6 +597,34 @@ impl Transaction<'_> {
         Ok(())
     }
 
+    /// Inserts a copy of `row` of `table`, any table: each column's value cloned (bulk data
+    /// shared, as values share it), indexes updated.
+    pub fn copy_row(&mut self, table: TableId, row: RowRef) -> Result<RowRef, StoreError> {
+        let data = &self.view().tables[table.index()];
+        if !data.is_live(row) {
+            return Err(StoreError::StaleHandle {
+                table: data.def.name,
+                row,
+            });
+        }
+        let columns = data.def.columns.len() as u16;
+        let revision = self.revision;
+        self.save_before(table);
+        let store = &mut *self.store;
+        let data = &mut store.tables[table.index()];
+        let copy = data.allocate(revision, &mut store.issued[table.index()]);
+        for column in 0..columns {
+            let old_key = data.index_key(column, copy.index);
+            data.erased_mut(column)
+                .copy_value(row.index, copy.index, revision);
+            if let Some(old_key) = old_key {
+                data.reindex(column, copy, old_key);
+            }
+        }
+        self.touch(table, copy.index, 0);
+        Ok(copy)
+    }
+
     /// Inserts a row into a table defined at run time, with each column's default.
     pub fn insert_dynamic(&mut self, table: TableId) -> Result<RowRef, StoreError> {
         let def = self.view().tables[table.index()].def.clone();

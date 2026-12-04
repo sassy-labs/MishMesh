@@ -83,6 +83,8 @@ pub(crate) trait ErasedColumn: Send + Sync {
     fn stamp_changed_from(&mut self, current: &dyn ErasedColumn, revision: Revision);
     fn stamps(&self) -> &[Revision];
     fn reflect(&self, index: u32) -> Dynamic;
+    /// Copies the value in row `from` into row `to`.
+    fn copy_value(&mut self, from: u32, to: u32, revision: Revision);
     /// Sets a value from a dynamic one, if the column's type allows it.
     fn set_dynamic(
         &mut self,
@@ -127,6 +129,11 @@ impl<V: Value> ErasedColumn for ColumnData<V> {
 
     fn reflect(&self, index: u32) -> Dynamic {
         self.get(index).reflect()
+    }
+
+    fn copy_value(&mut self, from: u32, to: u32, revision: Revision) {
+        let value = self.get(from).clone();
+        *self.get_mut(to, revision) = value;
     }
 
     fn set_dynamic(

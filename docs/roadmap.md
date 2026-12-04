@@ -102,6 +102,9 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
 **Editing glTF's objects**
 
 9. **Duplicate** nodes: shallow, deep, and linked (Shift+D / Alt+D, Cmd+D).
+   *2026-12-04 (ADR-0041, Proposed): Node → Duplicate (Shift+D, Cmd+D) copies nodes with their
+   subtrees, meshes, cameras and lights; Duplicate Linked (Alt+D) shares them. Skins and
+   animation channels follow the copies.*
 10. **Copy, Cut and Paste** of nodes and objects.
 11. **File → Import…**: a model, material, texture, image or XMP packet into the open document.
 12. **Restructuring meshes**: join meshes, join primitives, split primitives into meshes, replace a
