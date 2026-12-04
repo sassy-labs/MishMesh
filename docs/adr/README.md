@@ -49,7 +49,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0041](0041-duplicating-nodes.md) | Duplicating nodes | **Accepted** | — |
 | [0042](0042-copy-cut-and-paste.md) | Copy, Cut and Paste | **Accepted** | — |
 | [0043](0043-importing-files.md) | Importing files | **Accepted** | — |
-| [0044](0044-restructuring-meshes.md) | Restructuring meshes | Proposed | — |
+| [0044](0044-restructuring-meshes.md) | Restructuring meshes | **Accepted** | — |
 
 ## Template
 

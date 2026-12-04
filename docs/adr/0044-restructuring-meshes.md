@@ -1,6 +1,6 @@
 # 0044 — Restructuring meshes
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context
