@@ -1,6 +1,6 @@
 # 0040 — Generating UV sets and removing vertex attributes
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context
