@@ -46,7 +46,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0038](0038-sparse-morph-targets.md) | Sparse morph targets on export | **Accepted** | — |
 | [0039](0039-ci-builds-and-draft-releases.md) | CI builds on three platforms, icon stand-ins and draft releases | Proposed | — |
 | [0040](0040-generating-uvs-and-removing-attributes.md) | Generating UV sets and removing vertex attributes | **Accepted** | — |
-| [0041](0041-duplicating-nodes.md) | Duplicating nodes | Proposed | — |
+| [0041](0041-duplicating-nodes.md) | Duplicating nodes | **Accepted** | — |
 
 ## Template
 
