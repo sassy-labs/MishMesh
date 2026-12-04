@@ -111,7 +111,7 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
     binary's scene; equal materials and textures are reused. The asset browser's asset copies
     too.*
 11. **File → Import…**: a model, material, texture, image or XMP packet into the open document.
-    *2026-12-04 (ADR-0043, Proposed): File → Import → Model…, Materials…, Image… and XMP
+    *2026-12-04 (ADR-0043): File → Import → Model…, Materials…, Image… and XMP
     Metadata… A model's default scene joins the shown one as a paste does; a file's materials
     come in as assets, equal ones reused; an image (PNG, JPEG or WebP) becomes a texture; a
     JSON-LD packet becomes the document's metadata if it has none.*

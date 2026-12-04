@@ -1,6 +1,6 @@
 # 0043 — Importing files
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context
