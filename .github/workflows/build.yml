@@ -93,10 +93,11 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       # Git's bash, which `shell: bash` steps (the Rust toolchain's too) need; the workstation's
-      # PATH only has Git's cmd folder.
+      # PATH only has Git's cmd folder. The workstation needs PowerShell 7 (pwsh): Windows
+      # PowerShell's default execution policy there refuses the runner's step scripts.
       - name: Git bash
         if: runner.os == 'Windows' && runner.environment == 'self-hosted'
-        shell: powershell
+        shell: pwsh
         run: Add-Content $env:GITHUB_PATH (Join-Path (Split-Path (Split-Path (Get-Command git).Source)) bin)
       - uses: actions/setup-python@v5
         with:
@@ -153,7 +154,7 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
       - name: Git bash
         if: runner.os == 'Windows' && runner.environment == 'self-hosted'
-        shell: powershell
+        shell: pwsh
         run: Add-Content $env:GITHUB_PATH (Join-Path (Split-Path (Split-Path (Get-Command git).Source)) bin)
 
       - uses: actions/setup-python@v5
