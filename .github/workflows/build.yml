@@ -5,6 +5,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      windows-runner:
+        description: Where the Windows jobs run (auto prefers the self-hosted runner when it's online)
+        type: choice
+        options: [auto, self-hosted, hosted]
+        default: auto
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,26 +46,67 @@ jobs:
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "Next release: v$minor.$patch (previous: ${previous:-none})"
 
+  # Where the Windows jobs run: the self-hosted runner (a 32-thread workstation; windows-latest has
+  # 4 cores) when it's online, windows-latest otherwise. Seeing whether it's online takes a token
+  # that can read the repository's runners (secret RUNNER_TOKEN: fine-grained, Administration:
+  # read); without one, the jobs run hosted. Pull requests from forks always run hosted. That only
+  # covers fork PRs that leave this file alone: one that edits it picks its own runner, so the
+  # repository has to require approval before running workflows from outside contributors.
+  windows-runner:
+    name: Windows runner
+    runs-on: ubuntu-latest
+    outputs:
+      labels: ${{ steps.pick.outputs.labels }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          CHOICE: ${{ inputs.windows-runner || 'auto' }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          if [ "$FORK" = true ]; then
+            CHOICE=hosted
+          elif [ "$CHOICE" = auto ]; then
+            CHOICE=hosted
+            if [ -n "$GH_TOKEN" ]; then
+              online=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" --jq \
+                '[.runners[] | select(.status == "online" and ([.labels[].name] | index("self-hosted") and index("Windows")))] | length') || online=0
+              [ "$online" -gt 0 ] && CHOICE=self-hosted
+            fi
+          fi
+          if [ "$CHOICE" = self-hosted ]; then labels='["self-hosted","Windows"]'; else labels='"windows-latest"'; fi
+          echo "Windows jobs run on $labels"
+          echo "labels=$labels" >> "$GITHUB_OUTPUT"
+
   # The Rust core on its own: every crate and binding builds, and the tests pass.
   core:
     name: Core (${{ matrix.os }})
+    needs: windows-runner
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'windows-latest' && fromJSON(needs.windows-runner.outputs.labels) || matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space
         if: runner.os == 'Linux'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      # Git's bash, which `shell: bash` steps (the Rust toolchain's too) need; the workstation's
+      # PATH only has Git's cmd folder.
+      - name: Git bash
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: powershell
+        run: Add-Content $env:GITHUB_PATH (Join-Path (Split-Path (Split-Path (Get-Command git).Source)) bin)
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
+      # The self-hosted runner gets caches of its own: Cargo's output names absolute paths.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+          key: ${{ runner.environment == 'self-hosted' && 'self-hosted' || '' }}
       # The Khronos sample models many tests read (git-ignored; ~90 MB).
       - name: Restore glTF samples
         id: samples
@@ -78,12 +125,12 @@ jobs:
   # The Qt app: vcpkg builds Qt (cached between runs), Corrosion builds the core and the cxx bridge.
   app:
     name: App (${{ matrix.os }})
-    needs: version
+    needs: [version, windows-runner]
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'windows-latest' && fromJSON(needs.windows-runner.outputs.labels) || matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space
@@ -104,31 +151,37 @@ jobs:
       - name: MSVC environment
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
+      - name: Git bash
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: powershell
+        run: Add-Content $env:GITHUB_PATH (Join-Path (Split-Path (Split-Path (Get-Command git).Source)) bin)
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
         id: rust
+      # The self-hosted runner's caches are its own (`self-hosted-` before the OS): its paths, and
+      # so Cargo's output, differ, and so does its Visual Studio, and with it vcpkg's packages.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
-          key: app
+          key: app${{ runner.environment == 'self-hosted' && '-self-hosted' || '' }}
           cache-targets: false
       # Corrosion's Cargo output (in the CMake build tree, which rust-cache doesn't know of): without
       # it every run compiles the core's ~300 crates in release, most of a Windows build. Saved
       # from main only, where branches find it too, so branch runs don't crowd vcpkg's packages
       # out of the 10 GB of caches. Its folder is named after core/Cargo.toml's path, which the
-      # runners keep the same.
+      # hosted runners keep the same.
       - name: Restore Cargo build
         id: cargo-cache
         uses: actions/cache/restore@v4
         with:
           path: frontend-qt/build/release/cargo
-          key: cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
+          key: cargo-app-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
           restore-keys: |
-            cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-
-            cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-
+            cargo-app-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-
+            cargo-app-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-
 
       # vcpkg at the manifest's baseline, so the versions it picks match a local checkout's.
       - name: vcpkg
@@ -150,10 +203,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
+          key: vcpkg-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
           restore-keys: |
-            vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-
-            vcpkg-${{ runner.os }}-
+            vcpkg-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-
+            vcpkg-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-
       - name: Count vcpkg packages
         id: vcpkg-before
         shell: bash
@@ -175,7 +228,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
+          key: vcpkg-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
       - name: Build
         run: cmake --build frontend-qt/build/release
 
@@ -200,7 +253,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: frontend-qt/build/release/cargo
-          key: cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
+          key: cargo-app-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
       - name: Upload package
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         uses: actions/upload-artifact@v4
