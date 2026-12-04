@@ -106,7 +106,7 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
    subtrees, meshes, cameras and lights; Duplicate Linked (Alt+D) shares them. Skins and
    animation channels follow the copies.*
 10. **Copy, Cut and Paste** of nodes and objects.
-    *2026-12-04 (ADR-0042, Proposed): Edit → Cut, Copy, Paste (Cmd/Ctrl+X, C, V) put the
+    *2026-12-04 (ADR-0042): Edit → Cut, Copy, Paste (Cmd/Ctrl+X, C, V) put the
     selected nodes on the clipboard as a glTF binary with what they need, and paste any glTF
     binary's scene; equal materials and textures are reused. The asset browser's asset copies
     too.*
