@@ -42,6 +42,11 @@ public:
 
     // The kind and name filters, for the panel's owner to place in its header.
     QWidget* filters() const { return m_filters; }
+    // The selected asset that can be copied (a material, mesh, texture, image, sampler, camera or
+    // light), as its table and row; an empty table if there's none.
+    std::pair<QString, quint64> currentAsset() const;
+    // Shows an asset just copied in (by Paste), as dropping one does.
+    void showReceived(const QString& table, quint64 row) { emit assetChosen(table, row); }
     // Opens Quick Look on the first object of `table`, for screenshots.
     QWidget* quickLookFirst(const QString& table);
 

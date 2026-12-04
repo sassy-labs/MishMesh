@@ -24,6 +24,7 @@ pub mod attributes;
 pub mod bake;
 pub mod brush;
 pub mod cleanup;
+pub mod clipboard;
 mod command;
 mod commands;
 mod document;

@@ -625,6 +625,59 @@ impl Transaction<'_> {
         Ok(copy)
     }
 
+    /// Copies `row` of `table` of another store (`from`, a store or a read of one) into the
+    /// table of the same name here, each column's value cloned: bulk data is shared as values
+    /// share it. References are copied as they are, naming rows of `from`; the caller points
+    /// them at rows here. The two tables must have the same column types.
+    pub fn copy_row_from(
+        &mut self,
+        from: &impl Read,
+        table: TableId,
+        row: RowRef,
+    ) -> Result<RowRef, StoreError> {
+        let view = from.view();
+        let source = &view.tables[table.index()];
+        if !source.is_live(row) {
+            return Err(StoreError::StaleHandle {
+                table: source.def.name,
+                row,
+            });
+        }
+        let name = source.def.name;
+        let mismatch =
+            || StoreError::Definition(format!("{name} differs between the two documents"));
+        let here = self.view().named(name).ok_or_else(mismatch)?;
+        let columns = source.def.columns.len() as u16;
+        let target = &self.view().tables[here.index()];
+        let same = target.def.columns.len() as u16 == columns
+            && (0..columns).all(|c| {
+                target.erased(c).as_any().type_id() == source.erased(c).as_any().type_id()
+            });
+        if !same {
+            return Err(mismatch());
+        }
+        let revision = self.revision;
+        self.save_before(here);
+        let store = &mut *self.store;
+        let data = &mut store.tables[here.index()];
+        let copy = data.allocate(revision, &mut store.issued[here.index()]);
+        for column in 0..columns {
+            let old_key = data.index_key(column, copy.index);
+            let copied = data.erased_mut(column).copy_value_from(
+                source.erased(column),
+                row.index,
+                copy.index,
+                revision,
+            );
+            debug_assert!(copied, "the column types were checked");
+            if let Some(old_key) = old_key {
+                data.reindex(column, copy, old_key);
+            }
+        }
+        self.touch(here, copy.index, 0);
+        Ok(copy)
+    }
+
     /// Inserts a row into a table defined at run time, with each column's default.
     pub fn insert_dynamic(&mut self, table: TableId) -> Result<RowRef, StoreError> {
         let def = self.view().tables[table.index()].def.clone();

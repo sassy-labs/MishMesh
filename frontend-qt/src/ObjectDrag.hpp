@@ -59,6 +59,31 @@ inline bool usable(const DocumentController& controller, const Dragged& dragged)
     return dragged.document == controller.documentId() || !dragged.package.isEmpty();
 }
 
+// Copies the object a package holds into the document (`object.receive`), as part of the
+// current interaction; returns the copy's row.
+inline std::optional<quint64> receive(DocumentController& controller, const QString& table, const QByteArray& package)
+{
+    if (package.isEmpty())
+        return std::nullopt;
+    const auto rows = [&controller, &table] {
+        QList<quint64> rows;
+        const QJsonArray list =
+            QJsonDocument::fromJson(mishmesh::toQString(controller.document().rows(mishmesh::utf8(table))).toUtf8())
+                .array();
+        for (const QJsonValue& item : list)
+            rows << quint64(item[QStringLiteral("row")].toInteger());
+        return rows;
+    };
+    const QList<quint64> before = rows();
+    if (!controller.run(QStringLiteral("object.receive"),
+                        {{"table", table}, {"data", QString::fromLatin1(package.toBase64())}}))
+        return std::nullopt;
+    for (const quint64 row : rows())
+        if (!before.contains(row))
+            return row;
+    return std::nullopt;
+}
+
 // The dragged object in this document: its own, or the copy made from its package (as part of
 // the interaction `land` runs in, so dropping is one undo step). `land` gets the row; nothing
 // happens if the object can't be had.
@@ -71,24 +96,9 @@ inline void land(DocumentController& controller, const Dragged& dragged, const Q
     }
     if (dragged.package.isEmpty())
         return;
-    const auto rows = [&controller, &dragged] {
-        QList<quint64> rows;
-        const QJsonArray list = QJsonDocument::fromJson(
-            mishmesh::toQString(controller.document().rows(mishmesh::utf8(dragged.table))).toUtf8()).array();
-        for (const QJsonValue& item : list)
-            rows << quint64(item[QStringLiteral("row")].toInteger());
-        return rows;
-    };
-    const QList<quint64> before = rows();
     controller.beginInteraction(label);
-    if (controller.run(QStringLiteral("object.receive"),
-                       {{"table", dragged.table}, {"data", QString::fromLatin1(dragged.package.toBase64())}})) {
-        for (const quint64 row : rows())
-            if (!before.contains(row)) {
-                use(row);
-                break;
-            }
-    }
+    if (const auto row = receive(controller, dragged.table, dragged.package))
+        use(*row);
     controller.endInteraction();
 }
 

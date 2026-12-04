@@ -701,6 +701,20 @@ bool ContentBrowserPanel::eventFilter(QObject* watched, QEvent* event)
     }
 }
 
+std::pair<QString, quint64> ContentBrowserPanel::currentAsset() const
+{
+    static const QStringList copyable{QStringLiteral("Image"),  QStringLiteral("Texture"), QStringLiteral("Sampler"),
+                                      QStringLiteral("Material"), QStringLiteral("Mesh"),  QStringLiteral("Camera"),
+                                      QStringLiteral("Light")};
+    const QListWidgetItem* item = m_grid->currentItem();
+    if (!item || !item->isSelected())
+        return {};
+    const QString table = item->data(TableRole).toString();
+    if (!copyable.contains(table))
+        return {};
+    return {table, item->data(RowRole).value<quint64>()};
+}
+
 void ContentBrowserPanel::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);

@@ -67,6 +67,10 @@ private:
     // gizmo modes in the middle.
     void buildToolBar();
     void updateActions();
+    // Whether Copy means the asset browser's selected asset (it has focus and one is selected).
+    bool copiesAsset() const;
+    void copy(bool cut);
+    void paste();
     // Lists the document's material variants in View → Material Variant, the shown one checked.
     void updateVariants();
     // Offers to save unsaved changes; false if the user cancelled.
@@ -92,6 +96,10 @@ private:
     ViewportArea* m_viewports = nullptr;
     QAction* m_undo = nullptr;
     QAction* m_redo = nullptr;
+    // Edit → Cut, Copy and Paste (ADR-0042): the selected nodes, or the asset browser's asset.
+    QAction* m_cut = nullptr;
+    QAction* m_copy = nullptr;
+    QAction* m_paste = nullptr;
     QAction* m_save = nullptr;
     // Show and hide the left, right and bottom panels.
     // The toolbar, when it's also the title bar (macOS).

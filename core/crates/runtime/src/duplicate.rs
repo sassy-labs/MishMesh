@@ -45,7 +45,7 @@ fn table_id(read: &impl Read, name: &str) -> TableId {
 
 /// `name` with the lowest free Blender-style number: `Cube` and `Cube.001` both give `Cube.002`
 /// when `Cube.001` is taken.
-fn numbered(name: &str, taken: &HashSet<String>) -> String {
+pub(crate) fn numbered(name: &str, taken: &HashSet<String>) -> String {
     let base = match name.rsplit_once('.') {
         Some((base, digits)) if digits.len() == 3 && digits.bytes().all(|b| b.is_ascii_digit()) => {
             base
@@ -74,7 +74,7 @@ fn rename<T: Table>(
     Ok(())
 }
 
-fn names<T: Table>(
+pub(crate) fn names<T: Table>(
     read: &impl Read,
     column: mishmesh_store::Column<T, Option<String>>,
 ) -> HashSet<String> {
@@ -84,7 +84,7 @@ fn names<T: Table>(
 }
 
 /// `node` and its descendants, parents before children.
-fn subtree(read: &impl Read, node: Handle<Node>) -> Vec<Handle<Node>> {
+pub(crate) fn subtree(read: &impl Read, node: Handle<Node>) -> Vec<Handle<Node>> {
     let mut out = vec![node];
     let mut i = 0;
     while i < out.len() {
@@ -93,6 +93,30 @@ fn subtree(read: &impl Read, node: Handle<Node>) -> Vec<Handle<Node>> {
         i += 1;
     }
     out
+}
+
+/// The topmost of `selected`: a selected descendant comes along with its ancestor.
+pub(crate) fn topmost(
+    read: &impl Read,
+    selected: &[Handle<Node>],
+) -> Result<Vec<Handle<Node>>, mishmesh_store::StoreError> {
+    let chosen: HashSet<Handle<Node>> = selected.iter().copied().collect();
+    let mut tops: Vec<Handle<Node>> = Vec::new();
+    for &node in selected {
+        let mut parent = read.get(Node::PARENT, node)?.as_ref().copied();
+        let mut covered = false;
+        while let Some(p) = parent {
+            if chosen.contains(&p) {
+                covered = true;
+                break;
+            }
+            parent = read.get(Node::PARENT, p)?.as_ref().copied();
+        }
+        if !covered && !tops.contains(&node) {
+            tops.push(node);
+        }
+    }
+    Ok(tops)
 }
 
 /// The key between `key` and the next of `siblings` (ordered keys), so a copy lands right after.
@@ -141,23 +165,7 @@ impl Command for Duplicate {
             .copied()
             .filter(|&n| tx.contains(n))
             .collect();
-        let chosen: HashSet<Handle<Node>> = selected.iter().copied().collect();
-        // Only the topmost selected nodes: a selected descendant comes along with its ancestor.
-        let mut tops: Vec<Handle<Node>> = Vec::new();
-        for &node in &selected {
-            let mut parent = tx.get(Node::PARENT, node)?.as_ref().copied();
-            let mut covered = false;
-            while let Some(p) = parent {
-                if chosen.contains(&p) {
-                    covered = true;
-                    break;
-                }
-                parent = tx.get(Node::PARENT, p)?.as_ref().copied();
-            }
-            if !covered && !tops.contains(&node) {
-                tops.push(node);
-            }
-        }
+        let tops = topmost(tx, &selected)?;
         if tops.is_empty() {
             return Err(CommandError::InvalidArguments("no node is selected".into()));
         }

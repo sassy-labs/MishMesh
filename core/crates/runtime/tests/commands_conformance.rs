@@ -1,5 +1,6 @@
 //! Editing commands run on every Khronos sample model: the saved result must still validate
-//! with no errors. Generating UVs and removing attributes (ADR-0040), duplicating (ADR-0041).
+//! with no errors. Generating UVs and removing attributes (ADR-0040), duplicating (ADR-0041),
+//! copying and pasting (ADR-0042).
 //!
 //! ```sh
 //! cargo test --release -p mishmesh-runtime --test commands_conformance -- --ignored --nocapture
@@ -144,6 +145,37 @@ fn duplicate(document: &mut Document) -> Vec<String> {
     problems
 }
 
+/// Copies every node in the scenes, pastes them into the same document and into a new one, then
+/// pastes that new one's whole scene back: the result is the document with three copies.
+fn copy_and_paste(document: &mut Document) -> Vec<String> {
+    let read = document.store();
+    let roots: Vec<_> = read
+        .rows::<doc::SceneRoot>()
+        .filter_map(|r| *read.get(doc::SceneRoot::NODE, r).unwrap())
+        .collect();
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    document.select(&roots, SelectMode::Replace);
+    let Some(package) = mishmesh_runtime::clipboard::package_nodes(document.store(), &roots) else {
+        return vec!["nothing was copied".into()];
+    };
+    let data = json!({"data": mishmesh_gltf::base64_encode(&package)});
+    if let Err(e) = document.run("node.paste", &data) {
+        problems.push(format!("pasting here: {e}"));
+    }
+    let mut other = Document::new();
+    if let Err(e) = other.run("node.paste", &data) {
+        problems.push(format!("pasting into a new document: {e}"));
+    }
+    let back = json!({"data": mishmesh_gltf::base64_encode(&other.export_glb())});
+    if let Err(e) = document.run("node.paste", &back) {
+        problems.push(format!("pasting the new document back: {e}"));
+    }
+    problems
+}
+
 fn run_all(folder: &str, edit: fn(&mut Document) -> Vec<String>) {
     let samples = root().join("crates/gltf/tests/samples");
     let manifest: Vec<Value> = serde_json::from_slice(
@@ -177,6 +209,12 @@ fn run_all(folder: &str, edit: fn(&mut Document) -> Vec<String>) {
 #[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
 fn sample_models_validate_after_duplicating() {
     run_all("duplicate", duplicate);
+}
+
+#[test]
+#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
+fn sample_models_validate_after_copying_and_pasting() {
+    run_all("clipboard", copy_and_paste);
 }
 
 #[test]

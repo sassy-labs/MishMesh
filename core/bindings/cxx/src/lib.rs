@@ -592,6 +592,9 @@ mod ffi {
         /// A glTF binary holding `row` of `table` and what it needs, for another document to
         /// receive (`object.receive`); empty if it can't go (see `mishmesh_runtime::transfer`).
         fn package_object(document: &Document, table: &str, row: u64) -> Vec<u8>;
+        /// What Copy puts on the clipboard (ADR-0042): a glTF binary holding the selected nodes
+        /// with their subtrees and what they need; empty if no node is selected.
+        fn package_selection(document: &Document) -> Vec<u8>;
         /// How the active animation animates a node's translation, rotation and scale: 0 not, 1
         /// animated, 2 keyed at the current frame, 3 changed since.
         fn node_animation(document: &Document, node: u64) -> Vec<u8>;
@@ -1639,6 +1642,11 @@ fn scene_cameras(document: &Document) -> Vec<u64> {
 
 fn package_object(document: &Document, table: &str, row: u64) -> Vec<u8> {
     mishmesh_runtime::transfer::package(document.doc().store(), table, row).unwrap_or_default()
+}
+
+fn package_selection(document: &Document) -> Vec<u8> {
+    let doc = document.doc();
+    mishmesh_runtime::clipboard::package_nodes(doc.store(), &doc.selection()).unwrap_or_default()
 }
 
 fn timeline_sheet(document: &Document, only_selected: bool) -> String {

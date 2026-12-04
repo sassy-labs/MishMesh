@@ -11,6 +11,7 @@
 #endif
 #include "BakeDialog.hpp"
 #include "ContentBrowserPanel.hpp"
+#include "ObjectDrag.hpp"
 #include "PreviewCache.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -55,7 +56,11 @@
 #include <QStandardPaths>
 #include <QAbstractItemView>
 #include <QFontMetrics>
+#include <QClipboard>
+#include <QLineEdit>
 #include <QMimeData>
+#include <QPlainTextEdit>
+#include <QTextEdit>
 #include <QUrl>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -251,6 +256,15 @@ void MainWindow::buildMenus()
     auto* edit = menuBar()->addMenu(tr("&Edit"));
     m_undo = edit->addAction(tr("&Undo"), QKeySequence::Undo, m_controller, &DocumentController::undo);
     m_redo = edit->addAction(tr("&Redo"), QKeySequence::Redo, m_controller, &DocumentController::redo);
+    edit->addSeparator();
+    // The platform's keys (Cmd+X, C, V on macOS; Ctrl elsewhere): Ctrl+C and Ctrl+V are Blender's
+    // too, and Blender's Ctrl+X deletes, as Cut does. In edit mode Ctrl+X stays Dissolve: Cut is
+    // disabled there, so the two never compete.
+    m_cut = edit->addAction(tr("Cu&t"), QKeySequence::Cut, this, [this] { copy(true); });
+    m_copy = edit->addAction(tr("&Copy"), QKeySequence::Copy, this, [this] { copy(false); });
+    m_paste = edit->addAction(tr("&Paste"), QKeySequence::Paste, this, &MainWindow::paste);
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::updateActions);
+    connect(qApp, &QApplication::focusChanged, this, &MainWindow::updateActions);
 
     addCommandActions();
     // Submenus with shortcuts of their own pop up at the pointer, as Blender's M does for merge.
@@ -745,6 +759,7 @@ void MainWindow::buildPanels()
     auto* browser = new ContentBrowserPanel(*m_controller, *m_previews, bottom);
     m_browser = browser;
     connect(browser, &ContentBrowserPanel::assetChosen, m_properties, &PropertiesPanel::inspectAsset);
+    connect(browser, &ContentBrowserPanel::assetChosen, this, &MainWindow::updateActions);
     connect(browser, &ContentBrowserPanel::animationOpened, this, [this] {
         m_bottomChooser->setCurrentIndex(m_bottomChooser->findText(tr("Timeline")));
     });
@@ -1199,6 +1214,80 @@ void MainWindow::runBrush(const QJsonObject& settings)
     updateActions();
 }
 
+// The focused text field, which keeps its own Cut, Copy and Paste.
+static QWidget* focusedText()
+{
+    QWidget* focus = QApplication::focusWidget();
+    if (qobject_cast<QLineEdit*>(focus) || qobject_cast<QTextEdit*>(focus) || qobject_cast<QPlainTextEdit*>(focus))
+        return focus;
+    return nullptr;
+}
+
+bool MainWindow::copiesAsset() const
+{
+    return m_browser && m_browser->isAncestorOf(QApplication::focusWidget()) && !m_browser->currentAsset().first.isEmpty();
+}
+
+void MainWindow::copy(bool cut)
+{
+    if (QWidget* text = focusedText()) {
+        QMetaObject::invokeMethod(text, cut ? "cut" : "copy");
+        return;
+    }
+    // An asset goes as a drag does (ADR-0026); it can't be cut.
+    if (copiesAsset()) {
+        if (cut)
+            return;
+        const auto [table, row] = m_browser->currentAsset();
+        QGuiApplication::clipboard()->setMimeData(objectdrag::encode(*m_controller, table, row));
+        return;
+    }
+    const rust::Vec<uint8_t> package = mishmesh::package_selection(m_controller->document());
+    if (package.empty())
+        return;
+    const QByteArray bytes(reinterpret_cast<const char*>(package.data()), qsizetype(package.size()));
+    // As a glTF binary any app can read, and as MishMesh's object (naming the document it came from).
+    auto* data = new QMimeData;
+    data->setData(QStringLiteral("model/gltf-binary"), bytes);
+    data->setData(objectdrag::MimeType, QJsonDocument(QJsonObject{{"table", "Node"},
+                                                                  {"document", m_controller->documentId()},
+                                                                  {"package", QString::fromLatin1(bytes.toBase64())}})
+                                            .toJson(QJsonDocument::Compact));
+    QGuiApplication::clipboard()->setMimeData(data);
+    if (cut) {
+        m_controller->beginInteraction(tr("Cut"));
+        m_controller->run(QStringLiteral("node.delete"));
+        m_controller->endInteraction();
+    }
+}
+
+void MainWindow::paste()
+{
+    if (QWidget* text = focusedText()) {
+        QMetaObject::invokeMethod(text, "paste");
+        return;
+    }
+    const QMimeData* data = QGuiApplication::clipboard()->mimeData();
+    if (!data)
+        return;
+    const auto object = objectdrag::decode(data);
+    if (object && object->table != QLatin1String("Node")) {
+        // An asset: copied in, even into the document it came from (a paste makes a copy).
+        m_controller->beginInteraction(tr("Paste"));
+        const auto row = objectdrag::receive(*m_controller, object->table, object->package);
+        m_controller->endInteraction();
+        if (row && m_browser)
+            m_browser->showReceived(object->table, *row);
+        return;
+    }
+    const QByteArray bytes = object ? object->package : data->data(QStringLiteral("model/gltf-binary"));
+    if (bytes.isEmpty())
+        return;
+    m_controller->beginInteraction(tr("Paste"));
+    m_controller->run(QStringLiteral("node.paste"), {{"data", QString::fromLatin1(bytes.toBase64())}});
+    m_controller->endInteraction();
+}
+
 void MainWindow::updateActions()
 {
     const mishmesh::Document& document = m_controller->document();
@@ -1208,6 +1297,15 @@ void MainWindow::updateActions()
     m_undo->setText(undo.isEmpty() ? tr("&Undo") : tr("&Undo %1").arg(undo));
     m_redo->setEnabled(!redo.isEmpty());
     m_redo->setText(redo.isEmpty() ? tr("&Redo") : tr("&Redo %1").arg(redo));
+    {
+        const bool asset = copiesAsset();
+        const QMimeData* clipboard = QGuiApplication::clipboard()->mimeData();
+        const bool pastable = clipboard
+            && (clipboard->hasFormat(objectdrag::MimeType) || clipboard->hasFormat(QStringLiteral("model/gltf-binary")));
+        m_copy->setEnabled(asset || document.can_run("node.duplicate"));
+        m_cut->setEnabled(!asset && document.can_run("node.delete"));
+        m_paste->setEnabled(pastable && document.can_run("node.paste"));
+    }
     for (const mishmesh::CommandInfo& info : document.commands()) {
         if (QAction* action = m_commands.value(mishmesh::toQString(info.id))) {
             action->setEnabled(info.enabled);
