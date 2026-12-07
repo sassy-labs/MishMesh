@@ -21,11 +21,7 @@ would be blank or fall back to text. Nothing produced a build someone else could
    and the cache, saved after it, holds both its variant and the Python one. The two variants
    share every crate but the binding crate: PyO3's macros turn on syn's `extra-traits`, which
    would otherwise rebuild every derive macro and the crates using them, so `store-derive` asks
-   for that feature too through an unused dependency. The Windows jobs prefer a self-hosted
-   runner (a workstation with 32 threads; the hosted one has 4 cores) when the API says it's
-   online, which takes a token that can read the repository's runners (`RUNNER_TOKEN`), and fall
-   back to `windows-latest`. It has caches of its own, since its paths and Visual Studio differ.
-   Pull requests from forks always run hosted.
+   for that feature too through an unused dependency.
 2. **Lucide icons stand in for SF Symbols** off macOS. `scripts/fetch-icons.py` saves a Lucide icon
    (ISC) under each symbol's name in `frontend-qt/resources/icons`; `inspectorstyle::symbol` uses
    the SF Symbol where the system has it and the stand-in otherwise, drawn in the palette's text
@@ -59,9 +55,5 @@ would be blank or fall back to text. Nothing produced a build someone else could
   console yet.
 - The macOS package is unsigned and not notarized (no Developer ID yet): Gatekeeper asks before
   first opening it. Windows packages are unsigned too.
-- A fork's pull request runs the workflow as the fork changed it, so it could name the
-  self-hosted runner itself. Once the repository is public it has to require approval before
-  running workflows from outside contributors, and a maintainer has to read a pull request's
-  changes to `.github/` before approving its run.
 - The first run on a fresh cache builds Qt (most of an hour per platform); later runs reuse it
   unless GitHub evicts the cache after a week unused.
