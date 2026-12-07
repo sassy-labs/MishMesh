@@ -50,7 +50,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0042](0042-copy-cut-and-paste.md) | Copy, Cut and Paste | **Accepted** | — |
 | [0043](0043-importing-files.md) | Importing files | **Accepted** | — |
 | [0044](0044-restructuring-meshes.md) | Restructuring meshes | **Accepted** | — |
-| [0045](0045-node-transforms.md) | Node transforms | Proposed | — |
+| [0045](0045-node-transforms.md) | Node transforms | **Accepted** | — |
 
 ## Template
 

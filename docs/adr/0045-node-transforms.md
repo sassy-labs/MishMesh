@@ -1,6 +1,6 @@
 # 0045 — Node transforms
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-07
 
 ## Context

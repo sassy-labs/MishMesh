@@ -122,7 +122,7 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
     Primitives (P) gives each primitive a node of its own; the asset browser's Replace With
     swaps a material everywhere.*
 13. **Node transforms**: apply a node's transform to its geometry; store it as TRS or a matrix.
-    *2026-12-07 (ADR-0045, Proposed): each node's `transform_storage` (TRS or matrix) is kept from
+    *2026-12-07 (ADR-0045): each node's `transform_storage` (TRS or matrix) is kept from
     the file and chosen in the inspector; animated nodes stay TRS. Node → Apply (Ctrl+A) bakes
     all transforms, location, rotation, scale, or rotation and scale into the mesh and
     children, nothing moving in the world.*
