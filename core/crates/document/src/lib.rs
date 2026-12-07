@@ -45,7 +45,7 @@ pub use polygons::{
 use std::sync::Arc;
 
 use mishmesh_mesh::primitive::{Attributes, PrimitiveMode, SharedData};
-use mishmesh_store::{Handle, OrderKey, Store, Table};
+use mishmesh_store::{Handle, OrderKey, Read, Store, Table};
 
 /// glTF `extras`: any JSON value.
 pub type Extras = Option<Arc<serde_json::Value>>;
@@ -128,6 +128,8 @@ pub struct Node {
     /// Unit quaternion `(x, y, z, w)`.
     pub rotation: [f32; 4],
     pub scale: [f32; 3],
+    /// How the file writes the transform (ADR-0045): as TRS, or composed into a matrix.
+    pub transform_storage: TransformStorage,
     pub mesh: Option<Handle<Mesh>>,
     pub camera: Option<Handle<Camera>>,
     pub skin: Option<Handle<Skin>>,
@@ -146,6 +148,7 @@ impl Default for Node {
             translation: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0; 3],
+            transform_storage: TransformStorage::Trs,
             mesh: None,
             camera: None,
             skin: None,
@@ -317,6 +320,17 @@ pub enum ImageStorage {
     DataUri,
 }
 
+/// How a node's transform is written (ADR-0045). Either way it's edited as TRS; an animated
+/// node is written as TRS whatever this says, as glTF requires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TransformStorage {
+    /// `translation`, `rotation` and `scale`.
+    #[default]
+    Trs,
+    /// One column-major `matrix`.
+    Matrix,
+}
+
 /// Where a saved `.gltf` keeps its binary buffer (ADR-0036). A `.glb` keeps it inside.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BufferStorage {
@@ -460,6 +474,33 @@ pub struct AnimationChannel {
     pub target_extensions: Extensions,
 }
 
+/// Which of `node`'s translation, rotation and scale animations animate, through channels or
+/// `KHR_animation_pointer` (ADR-0045): a node animated so must be written as TRS.
+pub fn animated_parts(read: &impl Read, node: Handle<Node>) -> [bool; 3] {
+    let mut parts = [false; 3];
+    if read.has_table::<AnimationChannel>() {
+        for channel in read.rows_by(AnimationChannel::TARGET_NODE, node) {
+            match read.get(AnimationChannel::TARGET_PATH, channel) {
+                Ok(TargetPath::Translation) => parts[0] = true,
+                Ok(TargetPath::Rotation) => parts[1] = true,
+                Ok(TargetPath::Scale) => parts[2] = true,
+                _ => {}
+            }
+        }
+    }
+    if read.has_table::<ChannelPointer>() {
+        for pointer in read.rows_by(ChannelPointer::NODE, node) {
+            match read.get(ChannelPointer::PATH, pointer).map(String::as_str) {
+                Ok("translation") => parts[0] = true,
+                Ok("rotation") => parts[1] = true,
+                Ok("scale") => parts[2] = true,
+                _ => {}
+            }
+        }
+    }
+    parts
+}
+
 /// Registers every document table with `store`, and the cascades that keep the document
 /// consistent when rows are deleted: a node's subtree, a mesh's primitives, an animation's
 /// samplers and channels, and the scene-root, skin-joint and channel rows of deleted nodes.
@@ -573,6 +614,7 @@ reflect_unit_enum!(ImageStorage {
     DataUri
 });
 reflect_unit_enum!(BufferStorage { File, DataUri });
+reflect_unit_enum!(TransformStorage { Trs, Matrix });
 reflect_unit_enum!(Interpolation {
     Linear,
     Step,

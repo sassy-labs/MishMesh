@@ -55,6 +55,7 @@ pub mod skinning;
 pub mod slice;
 pub mod stats;
 pub mod transfer;
+pub mod transforms;
 pub mod uv;
 pub mod variants;
 

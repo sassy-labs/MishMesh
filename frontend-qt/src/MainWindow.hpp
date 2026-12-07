@@ -105,6 +105,8 @@ private:
     QAction* m_cut = nullptr;
     QAction* m_copy = nullptr;
     QAction* m_paste = nullptr;
+    // Each submenu's pop-up key (Blender's M for Merge, Ctrl+A for Apply), by its menu.
+    QHash<QMenu*, QAction*> m_popups;
     QAction* m_importModel = nullptr;
     QAction* m_importMaterials = nullptr;
     QAction* m_save = nullptr;

@@ -103,9 +103,10 @@ fn assert_same_points(a: &[[i64; 3]], b: &[[i64; 3]]) {
     assert_eq!(a.len(), b.len());
     let mut used = vec![false; b.len()];
     for p in a {
-        let found = b.iter().enumerate().position(|(i, q)| {
-            !used[i] && p.iter().zip(q).all(|(x, y)| (x - y).abs() <= 3)
-        });
+        let found = b
+            .iter()
+            .enumerate()
+            .position(|(i, q)| !used[i] && p.iter().zip(q).all(|(x, y)| (x - y).abs() <= 3));
         let i = found.unwrap_or_else(|| panic!("{p:?} moved"));
         used[i] = true;
     }

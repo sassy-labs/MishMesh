@@ -243,6 +243,96 @@ fn restructure(document: &mut Document) -> Vec<String> {
     Vec::new()
 }
 
+/// The world-space extent, centroid and count of every mesh vertex: what the scene looks like,
+/// cheaply.
+fn world_extent(document: &Document) -> (glam::Vec3, glam::Vec3, glam::Vec3, usize) {
+    let read = document.store();
+    let world = |node| {
+        let mut matrix = glam::Mat4::IDENTITY;
+        let mut at = Some(node);
+        while let Some(n) = at {
+            let row: doc::Node = read.get_row(n).unwrap();
+            matrix = glam::Mat4::from_scale_rotation_translation(
+                glam::Vec3::from(row.scale),
+                glam::Quat::from_array(row.rotation),
+                glam::Vec3::from(row.translation),
+            ) * matrix;
+            at = row.parent;
+        }
+        matrix
+    };
+    let (mut min, mut max, mut sum, mut count) = (
+        glam::Vec3::splat(f32::MAX),
+        glam::Vec3::splat(f32::MIN),
+        glam::Vec3::ZERO,
+        0,
+    );
+    for node in read.rows::<doc::Node>() {
+        let Some(mesh) = *read.get(doc::Node::MESH, node).unwrap() else {
+            continue;
+        };
+        let matrix = world(node);
+        for p in read.rows_by_ordered(doc::Primitive::MESH, mesh, doc::Primitive::ORDER) {
+            let row: doc::Primitive = read.get_row(p).unwrap();
+            let Some((_, data)) = row.attributes.iter().find(|(n, _)| n == "POSITION") else {
+                continue;
+            };
+            for i in 0..data.count() {
+                let v = matrix.transform_point3(glam::Vec3::new(
+                    data.values.get(i * 3) as f32,
+                    data.values.get(i * 3 + 1) as f32,
+                    data.values.get(i * 3 + 2) as f32,
+                ));
+                (min, max, sum, count) = (min.min(v), max.max(v), sum + v, count + 1);
+            }
+        }
+    }
+    (min, max, sum / count.max(1) as f32, count)
+}
+
+/// Node transforms (ADR-0045): every node stored as a matrix, then All Transforms applied to
+/// every node that can take it, parents first. The scene must look as it did.
+fn apply_transforms(document: &mut Document) -> Vec<String> {
+    let before = world_extent(document);
+    let nodes: Vec<_> = document.store().rows::<doc::Node>().collect();
+    for &node in &nodes {
+        if let Err(e) = document.run(
+            "table.set",
+            &json!({"table": "Node", "row": mishmesh_runtime::pack(node), "column": "transform_storage", "value": "Matrix"}),
+        ) {
+            return vec![format!("storing as a matrix: {e}")];
+        }
+    }
+    let depth = |document: &Document, node| {
+        let read = document.store();
+        let mut depth = 0;
+        let mut at = *read.get(doc::Node::PARENT, node).unwrap();
+        while let Some(p) = at {
+            depth += 1;
+            at = *read.get(doc::Node::PARENT, p).unwrap();
+        }
+        depth
+    };
+    let mut ordered = nodes.clone();
+    ordered.sort_by_key(|&n| depth(document, n));
+    for node in ordered {
+        document.select(&[node], SelectMode::Replace);
+        // Refusals (skins, cameras, animation, shear) leave the node as it was.
+        let _ = document.run("node.apply_all_transforms", &json!({}));
+    }
+    let after = world_extent(document);
+    let size = (before.1 - before.0).abs().max_element().max(1.0);
+    let close = |a: glam::Vec3, b: glam::Vec3| a.abs_diff_eq(b, 1e-3 * size);
+    if before.3 != after.3
+        || !close(before.0, after.0)
+        || !close(before.1, after.1)
+        || !close(before.2, after.2)
+    {
+        return vec![format!("the scene moved: {before:?} became {after:?}")];
+    }
+    Vec::new()
+}
+
 fn run_all(folder: &str, edit: fn(&mut Document) -> Vec<String>) {
     let samples = root().join("crates/gltf/tests/samples");
     let manifest: Vec<Value> = serde_json::from_slice(
@@ -294,6 +384,12 @@ fn sample_models_validate_after_importing() {
 #[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
 fn sample_models_validate_after_restructuring() {
     run_all("restructure", restructure);
+}
+
+#[test]
+#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
+fn sample_models_validate_after_applying_transforms() {
+    run_all("transforms", apply_transforms);
 }
 
 #[test]

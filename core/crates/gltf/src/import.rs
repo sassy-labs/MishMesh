@@ -818,6 +818,11 @@ impl Importer<'_> {
                 translation,
                 rotation,
                 scale,
+                transform_storage: if node.matrix.is_some() {
+                    mishmesh_document::TransformStorage::Matrix
+                } else {
+                    mishmesh_document::TransformStorage::Trs
+                },
                 mesh: lookup(meshes, node.mesh, "mesh")?,
                 camera: lookup(cameras, node.camera, "camera")?,
                 skin: None,
@@ -1107,10 +1112,12 @@ fn extensions(value: &json::Extensions) -> Extensions {
 
 /// Splits a column-major affine matrix into translation, rotation `(x, y, z, w)` and scale. glTF
 /// requires node matrices to be decomposable (no shear).
-pub(crate) fn decompose(m: &[f32; 16]) -> ([f32; 3], [f32; 4], [f32; 3]) {
-    let translation = [m[12], m[13], m[14]];
+pub(crate) fn decompose(matrix: &[f32; 16]) -> ([f32; 3], [f32; 4], [f32; 3]) {
+    // In f64, so writing the parts back as a matrix gives the same f32s.
+    let m = matrix.map(f64::from);
+    let translation = [matrix[12], matrix[13], matrix[14]];
     let column = |c: usize| [m[c * 4], m[c * 4 + 1], m[c * 4 + 2]];
-    let length = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     let (x, y, z) = (column(0), column(1), column(2));
     let mut scale = [length(x), length(y), length(z)];
     let determinant = x[0] * (y[1] * z[2] - y[2] * z[1]) - y[0] * (x[1] * z[2] - x[2] * z[1])
@@ -1119,7 +1126,7 @@ pub(crate) fn decompose(m: &[f32; 16]) -> ([f32; 3], [f32; 4], [f32; 3]) {
         scale[0] = -scale[0];
     }
     if scale.contains(&0.0) {
-        return (translation, [0.0, 0.0, 0.0, 1.0], scale);
+        return (translation, [0.0, 0.0, 0.0, 1.0], scale.map(|v| v as f32));
     }
     // Rotation matrix r[row][column].
     let r = |row: usize, col: usize| m[col * 4 + row] / scale[col];
@@ -1157,7 +1164,11 @@ pub(crate) fn decompose(m: &[f32; 16]) -> ([f32; 3], [f32; 4], [f32; 3]) {
             (r(1, 0) - r(0, 1)) / s,
         ]
     };
-    (translation, rotation, scale)
+    (
+        translation,
+        rotation.map(|v| v as f32),
+        scale.map(|v| v as f32),
+    )
 }
 
 /// Integer values as floats, keeping their encoding.

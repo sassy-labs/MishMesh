@@ -284,6 +284,9 @@ void MainWindow::buildMenus()
         auto* popup = new QAction(this);
         popup->setShortcuts(shortcuts);
         addAction(popup);
+        // Its key works only while its menu has something to run, so it never clashes with a
+        // command's key of another mode (Apply's Ctrl+A, edit mode's Select All).
+        m_popups.insert(menu, popup);
         connect(popup, &QAction::triggered, this, [menu] {
             const QList<QAction*> actions = menu->actions();
             if (std::any_of(actions.begin(), actions.end(), [](QAction* a) { return a->isEnabled(); }))
@@ -1407,6 +1410,11 @@ void MainWindow::updateActions()
             action->setCheckable(info.has_check);
             action->setChecked(info.checked);
         }
+    }
+    for (auto it = m_popups.cbegin(); it != m_popups.cend(); ++it) {
+        const QList<QAction*> actions = it.key()->actions();
+        it.value()->setEnabled(
+            std::any_of(actions.begin(), actions.end(), [](QAction* a) { return a->isEnabled(); }));
     }
     if (m_modeSwitch) {
         const bool editing = document.checked_command("mesh.edit");

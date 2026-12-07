@@ -50,7 +50,7 @@ fn invalid(message: &str) -> CommandError {
 }
 
 /// A mesh's primitives, in order.
-fn primitives(read: &impl Read, mesh: Handle<Mesh>) -> Vec<Handle<Primitive>> {
+pub(crate) fn primitives(read: &impl Read, mesh: Handle<Mesh>) -> Vec<Handle<Primitive>> {
     read.rows_by_ordered(Primitive::MESH, mesh, Primitive::ORDER)
 }
 
@@ -64,7 +64,7 @@ fn mappings(read: &impl Read, mesh: Handle<Mesh>) -> Vec<Handle<VariantMapping>>
 }
 
 /// The nodes that use `mesh`.
-fn users(read: &impl Read, mesh: Handle<Mesh>) -> Vec<Handle<Node>> {
+pub(crate) fn users(read: &impl Read, mesh: Handle<Mesh>) -> Vec<Handle<Node>> {
     read.rows::<Node>()
         .filter(|&n| read.get(Node::MESH, n).is_ok_and(|m| *m == Some(mesh)))
         .collect()
@@ -158,7 +158,7 @@ fn map_vectors(values: &mut [f32], width: usize, f: impl Fn(Vec3) -> Vec3) {
 
 /// Moves a primitive's geometry by `matrix`: positions, normals, tangents and their morph
 /// deltas; a mirroring matrix reverses its triangles.
-fn transform_primitive(row: &mut Primitive, matrix: Mat4) {
+pub(crate) fn transform_primitive(row: &mut Primitive, matrix: Mat4) {
     let linear = Mat3::from_mat4(matrix);
     let normal_matrix = linear.inverse().transpose();
     let mirrored = linear.determinant() < 0.0;
@@ -319,7 +319,7 @@ fn lift_children(tx: &mut Transaction<'_>, node: Handle<Node>) -> Result<(), Com
 }
 
 /// Gives `node` its own copy of its mesh, with the copy's primitives and variant mappings.
-fn own_mesh(
+pub(crate) fn own_mesh(
     tx: &mut Transaction<'_>,
     node: Handle<Node>,
     mesh: Handle<Mesh>,

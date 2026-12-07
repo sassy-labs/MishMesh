@@ -34,6 +34,7 @@ mod rebuild;
 pub mod shapes;
 mod slice;
 mod subdivide;
+mod transform;
 pub mod unwrap;
 pub mod uv;
 

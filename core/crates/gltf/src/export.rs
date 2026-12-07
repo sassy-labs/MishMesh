@@ -693,6 +693,9 @@ impl<'r, R: Read> Exporter<'r, R> {
         }
         for &handle in &nodes {
             let n = self.row(handle);
+            // A matrix where the node asks for one and nothing animates its parts (ADR-0045).
+            let as_matrix = n.transform_storage == mishmesh_document::TransformStorage::Matrix
+                && !mishmesh_document::animated_parts(read, handle).contains(&true);
             let children = read
                 .rows_by_ordered(Node::PARENT, handle, Node::ORDER)
                 .into_iter()
@@ -742,11 +745,11 @@ impl<'r, R: Read> Exporter<'r, R> {
                 camera: index_of(&camera_index, n.camera),
                 children,
                 skin: index_of(&skin_index, n.skin),
-                matrix: None,
+                matrix: as_matrix.then(|| compose(&n)).filter(|m| *m != IDENTITY),
                 mesh: index_of(&mesh_index, n.mesh),
-                rotation: (n.rotation != [0.0, 0.0, 0.0, 1.0]).then_some(n.rotation),
-                scale: (n.scale != [1.0; 3]).then_some(n.scale),
-                translation: (n.translation != [0.0; 3]).then_some(n.translation),
+                rotation: (!as_matrix && n.rotation != [0.0, 0.0, 0.0, 1.0]).then_some(n.rotation),
+                scale: (!as_matrix && n.scale != [1.0; 3]).then_some(n.scale),
+                translation: (!as_matrix && n.translation != [0.0; 3]).then_some(n.translation),
                 weights: n.weights.as_deref().cloned(),
                 name: n.name,
                 extensions,
@@ -1586,4 +1589,46 @@ fn webp_source(read: &impl Read, texture: Handle<Texture>) -> Option<Handle<Imag
         .ok()
         .copied()
         .flatten()
+}
+
+const IDENTITY: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// A node's translation, rotation and scale as one column-major matrix (ADR-0045).
+fn compose(node: &Node) -> [f32; 16] {
+    // In f64, so reading the matrix back gives the same parts.
+    let [x, y, z, w] = node.rotation.map(f64::from);
+    let [sx, sy, sz] = node.scale.map(f64::from);
+    let [tx, ty, tz] = node.translation.map(f64::from);
+    // A stored quaternion is unit only to f32 precision: normalized here, the columns keep the
+    // scale exactly.
+    let length = (x * x + y * y + z * z + w * w).sqrt();
+    let [x, y, z, w] = if length > 0.0 {
+        [x, y, z, w].map(|v| v / length)
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    };
+    let (xx, yy, zz) = (x * x, y * y, z * z);
+    let (xy, xz, yz) = (x * y, x * z, y * z);
+    let (wx, wy, wz) = (w * x, w * y, w * z);
+    [
+        (1.0 - 2.0 * (yy + zz)) * sx,
+        2.0 * (xy + wz) * sx,
+        2.0 * (xz - wy) * sx,
+        0.0,
+        2.0 * (xy - wz) * sy,
+        (1.0 - 2.0 * (xx + zz)) * sy,
+        2.0 * (yz + wx) * sy,
+        0.0,
+        2.0 * (xz + wy) * sz,
+        2.0 * (yz - wx) * sz,
+        (1.0 - 2.0 * (xx + yy)) * sz,
+        0.0,
+        tx,
+        ty,
+        tz,
+        1.0,
+    ]
+    .map(|v| v as f32)
 }

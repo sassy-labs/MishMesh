@@ -619,8 +619,8 @@ fn gltf_round_trip_reproduces_the_document() {
 
     let json: serde_json::Value = serde_json::from_str(&exported.json).unwrap();
     assert!(
-        json["nodes"][1].get("matrix").is_none(),
-        "nodes are written as TRS"
+        json["nodes"][1].get("matrix").is_some() && json["nodes"][1].get("rotation").is_none(),
+        "a node read as a matrix is written as one"
     );
     assert!(
         json["accessors"]
