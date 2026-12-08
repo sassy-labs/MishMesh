@@ -1561,7 +1561,7 @@ void MainWindow::fillRecentMenu()
 
 void MainWindow::exportCopy()
 {
-    ExportDialog dialog(m_exportSettings, this);
+    ExportDialog dialog(m_exportSettings, !m_controller->document().selection().empty(), this);
     if (dialog.exec() != QDialog::Accepted)
         return;
     m_exportSettings = dialog.settings();
@@ -1569,7 +1569,7 @@ void MainWindow::exportCopy()
     // Next to the document, named after the compression, so the copy doesn't replace it.
     const QFileInfo document(m_controller->path().isEmpty() ? QStringLiteral("untitled.glb")
                                                             : m_controller->path());
-    QString suffix;
+    QString suffix = m_exportSettings.selection_only ? QStringLiteral("-selection") : QString();
     switch (m_exportSettings.compression) {
     case mishmesh::ExportCompression::Meshopt:
         suffix = QStringLiteral("-meshopt");

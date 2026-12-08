@@ -82,6 +82,8 @@ mod ffi {
         /// (ADR-0034).
         tangents: bool,
         quantize: bool,
+        /// Only the selected nodes, with what they need (ADR-0048).
+        selection_only: bool,
         position_bits: u8,
         normal_bits: u8,
         texcoord_bits: u8,
@@ -201,6 +203,13 @@ mod ffi {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
+    }
+
+    /// A file's bytes and the extension they call for (`png`, `csv`, …), empty when there's
+    /// nothing to write.
+    struct FileBytes {
+        bytes: Vec<u8>,
+        extension: String,
     }
 
     /// What changed since the last `Document::update`.
@@ -428,6 +437,11 @@ mod ffi {
         /// An image's (or a texture's image's) pixels at full size, RGBA, sRGB; empty when it
         /// can't be read.
         fn image_pixels(document: &Document, table: &str, row: u64) -> ImagePixels;
+        /// An image's (or a texture's image's) own bytes, to save as a file (ADR-0048).
+        fn image_file(document: &Document, table: &str, row: u64) -> FileBytes;
+        /// One accessor's data as a `csv` or `bin` file (ADR-0048). `at` is JSON
+        /// `{"table", "row", "column", "name"?, "target"?}`.
+        fn accessor_file(document: &Document, at: &str, format: &str) -> Result<Vec<u8>>;
 
         /// Creates a viewport for a native window at `width` × `height` physical pixels. The
         /// window must stay alive until the viewport is destroyed. Model thread.
@@ -777,6 +791,26 @@ fn image_pixels(document: &Document, table: &str, row: u64) -> ffi::ImagePixels 
             rgba: Vec::new(),
         },
     }
+}
+
+fn image_file(document: &Document, table: &str, row: u64) -> ffi::FileBytes {
+    match mishmesh_runtime::files::image_file(document.doc().store(), table, row) {
+        Some((bytes, extension)) => ffi::FileBytes {
+            bytes,
+            extension: extension.to_owned(),
+        },
+        None => ffi::FileBytes {
+            bytes: Vec::new(),
+            extension: String::new(),
+        },
+    }
+}
+
+fn accessor_file(document: &Document, at: &str, format: &str) -> Result<Vec<u8>, String> {
+    let at: serde_json::Value = serde_json::from_str(at).map_err(|e| e.to_string())?;
+    let doc = document.doc();
+    let data = mishmesh_runtime::files::accessor_data(doc.store(), &at)?;
+    mishmesh_runtime::files::accessor_file(&data, format)
 }
 
 fn previewable(table: &str) -> bool {
@@ -1184,6 +1218,7 @@ fn default_export_settings() -> ffi::ExportSettings {
         texture_fallback: false,
         tangents: false,
         quantize: true,
+        selection_only: false,
         position_bits: q.position,
         normal_bits: q.normal,
         texcoord_bits: q.texcoord,
@@ -1225,15 +1260,17 @@ impl Document {
             ffi::ExportTextures::Ktx2Uastc => ktx2(Ktx2Mode::Uastc),
             _ => TextureCompression::Keep,
         };
-        mishmesh_runtime::files::export(
-            &self.doc(),
-            std::path::Path::new(path),
-            &ExportOptions {
-                compression,
-                textures,
-                tangents: settings.tangents,
-            },
-        )
+        let options = ExportOptions {
+            compression,
+            textures,
+            tangents: settings.tangents,
+        };
+        let path = std::path::Path::new(path);
+        if settings.selection_only {
+            mishmesh_runtime::files::export_selection(&self.doc(), path, &options)
+        } else {
+            mishmesh_runtime::files::export(&self.doc(), path, &options)
+        }
     }
 
     fn material_variants(&self) -> Vec<ffi::VariantInfo> {

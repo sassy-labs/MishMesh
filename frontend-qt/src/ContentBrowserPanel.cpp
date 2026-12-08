@@ -17,6 +17,10 @@
 #include <QSpinBox>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QFontMetrics>
 #include <QImage>
@@ -578,6 +582,28 @@ void ContentBrowserPanel::resizeImage(quint64 image)
                                                       {QStringLiteral("filter"), filter->currentData().toString()}});
 }
 
+void ContentBrowserPanel::saveImage(quint64 image, const QString& name)
+{
+    // The image's own bytes, as the document holds them (ADR-0048).
+    const mishmesh::FileBytes file = mishmesh::image_file(m_controller.document(), "Image", image);
+    if (file.bytes.empty())
+        return;
+    const QString extension = mishmesh::toQString(file.extension);
+    const QFileInfo document(m_controller.path().isEmpty() ? QStringLiteral("untitled.glb") : m_controller.path());
+    const QString base = name.isEmpty() ? tr("image") : QFileInfo(name).completeBaseName();
+    QString path = QFileDialog::getSaveFileName(this, tr("Save Image"),
+                                                document.dir().filePath(base + u'.' + extension),
+                                                tr("%1 image (*.%2)").arg(extension.toUpper(), extension));
+    if (path.isEmpty())
+        return;
+    if (QFileInfo(path).suffix().isEmpty())
+        path += u'.' + extension;
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly)
+        || out.write(reinterpret_cast<const char*>(file.bytes.data()), qint64(file.bytes.size())) != qint64(file.bytes.size()))
+        QMessageBox::warning(this, tr("Save Image"), tr("Couldn't write %1: %2").arg(path, out.errorString()));
+}
+
 void ContentBrowserPanel::contextMenu(const QPoint& at)
 {
     QMenu menu(this);
@@ -610,6 +636,8 @@ void ContentBrowserPanel::contextMenu(const QPoint& at)
                     action->setChecked(format == QStringLiteral("image/") + name);
                 }
                 menu.addAction(tr("Resize Image…"), this, [this, image] { resizeImage(image); });
+                const QString name = info[QStringLiteral("name")].toString();
+                menu.addAction(tr("Save Image…"), this, [this, image, name] { saveImage(image, name); });
                 menu.addSeparator();
             }
         }

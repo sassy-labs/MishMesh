@@ -25,6 +25,8 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QMenu>
+#include <QMessageBox>
+#include <QRegularExpression>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -648,6 +650,22 @@ QWidget* InspectorView::editor(const QJsonObject& section, const QJsonObject& fi
         }
         auto* label = new QLabel(text, parent);
         label->setWordWrap(true);
+        // An accessor's values save to a file (ADR-0048): CSV to read, or binary as glTF holds it.
+        if (data.value(QStringLiteral("$data")).toString() == QLatin1String("accessor")) {
+            QJsonObject at{{"table", table}, {"row", QString::number(row)}, {"column", column}};
+            if (column == QLatin1String("attributes") || column == QLatin1String("targets"))
+                at[QStringLiteral("name")] = name;
+            if (column == QLatin1String("targets") && !path.isEmpty())
+                at[QStringLiteral("target")] = path.first();
+            const QString title = column == QLatin1String("attributes") ? name : words(column);
+            label->setContextMenuPolicy(Qt::CustomContextMenu);
+            label->setToolTip(tr("Right-click to save the values to a file"));
+            connect(label, &QWidget::customContextMenuRequested, this, [this, label, at, title](const QPoint& pos) {
+                QMenu menu(label);
+                menu.addAction(tr("Save Data…"), this, [this, at, title] { saveAccessor(at, title); });
+                menu.exec(label->mapToGlobal(pos));
+            });
+        }
         return label;
     }
     // A structured value (a texture reference, a camera's projection): its fields, nested.
@@ -1312,4 +1330,34 @@ QWidget* InspectorView::picker(const QString& target, bool nullable, const QJson
     });
     update(show);
     return widget;
+}
+
+void InspectorView::saveAccessor(const QJsonObject& at, const QString& title)
+{
+    const QString csvFilter = tr("CSV, one element per line (*.csv)");
+    const QString binFilter = tr("Binary, as glTF stores it (*.bin)");
+    const QFileInfo document(m_controller.path().isEmpty() ? QStringLiteral("untitled.glb") : m_controller.path());
+    QString base = title;
+    base.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_-]+")), QStringLiteral("_"));
+    QString filter = csvFilter;
+    QString path = QFileDialog::getSaveFileName(this, tr("Save Data"), document.dir().filePath(base + QStringLiteral(".csv")),
+                                                csvFilter + QStringLiteral(";;") + binFilter, &filter);
+    if (path.isEmpty())
+        return;
+    QString format = QFileInfo(path).suffix().toLower();
+    if (format != QLatin1String("csv") && format != QLatin1String("bin")) {
+        format = filter == binFilter ? QStringLiteral("bin") : QStringLiteral("csv");
+        path += u'.' + format;
+    }
+    try {
+        const rust::Vec<uint8_t> bytes = mishmesh::accessor_file(
+            m_controller.document(), mishmesh::utf8(QString::fromUtf8(QJsonDocument(at).toJson(QJsonDocument::Compact))),
+            mishmesh::utf8(format));
+        QFile out(path);
+        if (!out.open(QIODevice::WriteOnly)
+            || out.write(reinterpret_cast<const char*>(bytes.data()), qint64(bytes.size())) != qint64(bytes.size()))
+            QMessageBox::warning(this, tr("Save Data"), tr("Couldn't write %1: %2").arg(path, out.errorString()));
+    } catch (const rust::Error& error) {
+        QMessageBox::warning(this, tr("Save Data"), QString::fromUtf8(error.what()));
+    }
 }

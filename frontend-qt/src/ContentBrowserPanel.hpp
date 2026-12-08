@@ -71,6 +71,7 @@ private:
     void toggleQuickLook();
     void convertImage(quint64 image, const QString& format);
     void resizeImage(quint64 image);
+    void saveImage(quint64 image, const QString& name);
 
     DocumentController& m_controller;
     PreviewCache& m_previews;

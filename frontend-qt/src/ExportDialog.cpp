@@ -23,10 +23,19 @@ QSpinBox* bitsBox(int value, int minimum, int maximum)
 
 } // namespace
 
-ExportDialog::ExportDialog(const mishmesh::ExportSettings& settings, QWidget* parent)
+ExportDialog::ExportDialog(const mishmesh::ExportSettings& settings, bool hasSelection, QWidget* parent)
     : QDialog(parent)
 {
     setWindowTitle(tr("Export"));
+
+    // Blender's Limit to Selected Objects: the selected nodes with their children and what they
+    // need, placed where they are in the world.
+    m_selectionOnly = new QCheckBox(tr("Selected nodes only"));
+    m_selectionOnly->setChecked(hasSelection && settings.selection_only);
+    m_selectionOnly->setEnabled(hasSelection);
+    m_selectionOnly->setToolTip(hasSelection ? tr("Exports the selected nodes with their children, and the meshes, "
+                                                  "materials, textures and animation they use")
+                                             : tr("Select nodes to export them alone"));
 
     m_compression = new QComboBox;
     m_compression->addItem(tr("None"), static_cast<int>(mishmesh::ExportCompression::Uncompressed));
@@ -65,6 +74,7 @@ ExportDialog::ExportDialog(const mishmesh::ExportSettings& settings, QWidget* pa
                               "opens without MishMesh's editable polygons."));
 
     auto* form = new QFormLayout;
+    form->addRow(QString(), m_selectionOnly);
     form->addRow(tr("Compression"), m_compression);
     form->addRow(QString(), m_tangents);
 
@@ -113,6 +123,7 @@ mishmesh::ExportSettings ExportDialog::settings() const
     mishmesh::ExportSettings settings{};
     settings.compression = static_cast<mishmesh::ExportCompression>(m_compression->currentData().toInt());
     settings.quantize = m_quantize->isChecked();
+    settings.selection_only = m_selectionOnly->isChecked();
     settings.tangents = m_tangents->isChecked();
     settings.position_bits = static_cast<uint8_t>(m_position->value());
     settings.normal_bits = static_cast<uint8_t>(m_normal->value());

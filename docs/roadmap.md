@@ -135,6 +135,9 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
     and channels that hold their node's rest; Animation → Retarget to Selected Skeleton pairs
     joints by name and carries rotations over relative to each skeleton's rest pose.*
 16. **Partial export**: the selection only, or one accessor or image to a file.
+    *2026-12-08 (ADR-0048, Proposed): Export… → Selected nodes only writes what Copy packages,
+    where it is in the world; Save Image… writes an image's own bytes; Save Data… writes an
+    accessor as CSV or as glTF stores it.*
 17. **Validation panel**: the Khronos validator's report in the app, not only in tests.
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;

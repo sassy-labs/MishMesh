@@ -239,6 +239,12 @@ pub(crate) fn from_stored(raw: &[f64], encoding: Encoding) -> AttributeData {
     AttributeData { encoding, values }
 }
 
+/// `data` as a glTF buffer would hold it, tightly packed: its component type, little-endian,
+/// normalized integers as stored, matrix columns padded to 4 bytes (ADR-0048).
+pub fn accessor_bytes(data: &AttributeData) -> Vec<u8> {
+    encode(data, element_size(data.encoding)).bytes
+}
+
 /// Encoded data and the per-component bounds of the stored values (glTF's `min`/`max`, which for
 /// normalized types are the stored integers).
 pub(crate) struct Encoded {

@@ -44,6 +44,8 @@ signals:
     void inspectRequested(const QString& table, quint64 row);
 
 private:
+    // Writes one accessor's values to a file the user picks (ADR-0048).
+    void saveAccessor(const QJsonObject& at, const QString& title);
     void rebuild(const QJsonArray& sections);
     QWidget* section(const QJsonObject& section);
     QWidget* editor(const QJsonObject& section, const QJsonObject& field, const QStringList& path,

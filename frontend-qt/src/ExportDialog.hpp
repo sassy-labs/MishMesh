@@ -16,13 +16,15 @@ class ExportDialog final : public QDialog
     Q_OBJECT
 
 public:
-    explicit ExportDialog(const mishmesh::ExportSettings& settings, QWidget* parent = nullptr);
+    // `hasSelection`: whether "Selected nodes only" can be ticked (ADR-0048).
+    explicit ExportDialog(const mishmesh::ExportSettings& settings, bool hasSelection, QWidget* parent = nullptr);
 
     mishmesh::ExportSettings settings() const;
 
 private:
     void update();
 
+    QCheckBox* m_selectionOnly;
     QComboBox* m_compression;
     QLabel* m_description;
     QCheckBox* m_quantize;

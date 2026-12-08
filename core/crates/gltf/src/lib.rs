@@ -47,6 +47,7 @@ mod unused;
 
 use std::fmt;
 
+pub use accessor::accessor_bytes;
 pub use compress::{Compression, Quantization};
 /// Base64 as `data:` URIs use it, for bindings that pass bytes as text.
 pub use container::{base64_decode, base64_encode, percent_decode};

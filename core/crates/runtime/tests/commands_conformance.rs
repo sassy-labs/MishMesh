@@ -465,6 +465,30 @@ fn clean_and_retarget(document: &mut Document) -> Vec<String> {
     }
 }
 
+/// The first node with a mesh, exported alone through Export's "Selected nodes only"
+/// (ADR-0048), becomes the document that's checked.
+fn export_selection(document: &mut Document) -> Vec<String> {
+    let node = {
+        let read = document.store();
+        read.rows::<doc::Node>()
+            .find(|&n| read.get(doc::Node::MESH, n).unwrap().is_some())
+    };
+    let Some(node) = node else {
+        return Vec::new();
+    };
+    document.select(&[node], SelectMode::Replace);
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("selection.glb");
+    if let Err(e) = mishmesh_runtime::files::export_selection(document, &path, &Default::default())
+    {
+        return vec![format!("exporting the selection: {e}")];
+    }
+    match mishmesh_runtime::files::open(&path) {
+        Ok(exported) => *document = exported,
+        Err(e) => return vec![format!("reopening the selection: {e}")],
+    }
+    Vec::new()
+}
+
 fn run_all(folder: &str, edit: fn(&mut Document) -> Vec<String>) {
     let samples = root().join("crates/gltf/tests/samples");
     let manifest: Vec<Value> = serde_json::from_slice(
@@ -534,6 +558,12 @@ fn sample_models_validate_after_making_cameras() {
 #[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
 fn sample_models_validate_after_cleaning_and_retargeting() {
     run_all("animation", clean_and_retarget);
+}
+
+#[test]
+#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
+fn sample_models_validate_after_exporting_the_selection() {
+    run_all("selection", export_selection);
 }
 
 #[test]
