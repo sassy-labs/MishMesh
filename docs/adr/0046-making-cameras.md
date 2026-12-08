@@ -1,6 +1,6 @@
 # 0046 — Making cameras
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-08
 
 ## Context

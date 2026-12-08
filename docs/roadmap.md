@@ -127,7 +127,7 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
     all transforms, location, rotation, scale, or rotation and scale into the mesh and
     children, nothing moving in the world.*
 14. **Cameras**: a camera from the current view, and Add → Camera.
-    *2026-12-08 (ADR-0046, Proposed): Add → Camera at the view's centre, turned the way it
+    *2026-12-08 (ADR-0046): Add → Camera at the view's centre, turned the way it
     looks; Add → Camera From View with the view's eye and lens; and View → Viewpoint → Align
     Active Camera to View (Ctrl+Alt+Numpad 0), which then looks through it.*
 15. **Animation**: remove redundant keys, retarget a skinned animation to another skeleton.
