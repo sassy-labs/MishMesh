@@ -1,6 +1,6 @@
 # 0047 — Cleaning keys and retargeting
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-08
 
 ## Context
