@@ -14,7 +14,7 @@ proc-macro2.workspace = true
 quote.workspace = true
 syn.workspace = true
 # Unused: gives syn 3 (the parser serde's and thiserror's derives use) the `extra-traits` feature
-# PyO3's macros turn on, so the app built with and without Python (the release packages, ADR-0037)
+# PyO3's macros turn on, so the app built with and without Python (the release packages, ADR-0039)
 # share every dependency rather than rebuilding each derive macro and all the crates that use one.
 syn3 = { package = "syn", version = "3", features = ["extra-traits"] }
 
