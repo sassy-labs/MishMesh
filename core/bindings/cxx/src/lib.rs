@@ -1123,9 +1123,10 @@ impl Viewport {
     }
 
     fn place_at_target(&self, document: &mut Document) {
-        document
-            .doc_mut()
-            .set_placement(self.0.camera().target.to_array());
+        let mut document = document.doc_mut();
+        document.set_placement(self.0.camera().target.to_array());
+        // Cameras are made from the same view (ADR-0046).
+        document.set_view(Some(self.0.view_pose()));
     }
 
     fn gizmo_mode(&self) -> u8 {

@@ -67,6 +67,8 @@ pub struct Document {
     unreported: Changes,
     /// Where commands add new objects (frontends set it to the active view's orbit target).
     placement: [f32; 3],
+    /// The active view, which cameras are made from (frontends set it with the placement).
+    view: Option<crate::command::ViewPose>,
     /// The running physics simulation, if any (ADR-0029), and the table its poses go in.
     simulation: Option<Box<crate::physics::Simulation>>,
     physics_pose: TableId,
@@ -154,6 +156,7 @@ impl Document {
         crate::import::register(&mut commands);
         crate::restructure::register(&mut commands);
         crate::transforms::register(&mut commands);
+        crate::cameras::register(&mut commands);
         crate::uv::register(&mut commands);
         crate::bake::register(&mut commands);
         crate::images::register(&mut commands);
@@ -228,6 +231,7 @@ impl Document {
             stroke: None,
             unreported: Changes::default(),
             placement: [0.0; 3],
+            view: None,
         };
         document.rebuild_outliner();
         document
@@ -336,6 +340,7 @@ impl Document {
                 .and_then(|&node| *self.store.get(Node::MESH, node).ok()?),
             animations: self.store.count::<mishmesh_document::Animation>() > 0,
             placement: self.placement,
+            view: self.view,
             value_edit: edit::value_edit(&self.store),
             active_has_values: selection::selected(&self.store)
                 .last()
@@ -388,6 +393,11 @@ impl Document {
     /// Sets where commands add new objects: frontends pass the active view's orbit target.
     pub fn set_placement(&mut self, placement: [f32; 3]) {
         self.placement = placement;
+    }
+
+    /// Sets the active view, which Camera From View and Align Active Camera to View use.
+    pub fn set_view(&mut self, view: Option<crate::command::ViewPose>) {
+        self.view = view;
     }
 
     /// Runs `edit` as one transaction (one undo step). For core code and tools that work below

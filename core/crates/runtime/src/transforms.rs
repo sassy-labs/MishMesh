@@ -75,7 +75,7 @@ fn local(read: &impl Read, node: Handle<Node>) -> Result<(Vec3, Quat, Vec3), Com
 }
 
 /// `matrix` as translation, rotation and scale, if it has no shear.
-fn decomposed(matrix: Mat4) -> Option<(Vec3, Quat, Vec3)> {
+pub(crate) fn decomposed(matrix: Mat4) -> Option<(Vec3, Quat, Vec3)> {
     let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
     let again = Mat4::from_scale_rotation_translation(scale, rotation, translation);
     let size = matrix

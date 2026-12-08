@@ -23,6 +23,7 @@ pub mod anim;
 pub mod attributes;
 pub mod bake;
 pub mod brush;
+pub mod cameras;
 pub mod cleanup;
 pub mod clipboard;
 mod command;
@@ -60,8 +61,8 @@ pub mod uv;
 pub mod variants;
 
 pub use command::{
-    Command, CommandError, CommandInfo, Context, MenuInfo, Registry, floats_arg, handle_arg, pack,
-    unpack,
+    Command, CommandError, CommandInfo, Context, MenuInfo, Registry, ViewPose, floats_arg,
+    handle_arg, pack, unpack,
 };
 pub use document::{Changes, Document};
 /// Export options (ADR-0018), for File → Export….

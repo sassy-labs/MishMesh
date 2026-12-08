@@ -333,6 +333,72 @@ fn apply_transforms(document: &mut Document) -> Vec<String> {
     Vec::new()
 }
 
+/// Cameras from a perspective and an orthographic view of the scene, Add → Camera, and every
+/// camera the file has aligned to the view (ADR-0046).
+fn make_cameras(document: &mut Document) -> Vec<String> {
+    let (min, max, ..) = world_extent(document);
+    let centre = (min + max) * 0.5;
+    let size = (max - min).length().max(1.0);
+    let eye = centre + glam::Vec3::new(1.0, 0.7, 1.2).normalize() * size * 1.5;
+    let perspective = mishmesh_runtime::cameras::view_pose(
+        eye,
+        centre - eye,
+        glam::Vec3::Y,
+        doc::Projection::Perspective {
+            aspect_ratio: Some(16.0 / 9.0),
+            yfov: 0.8,
+            zfar: None,
+            znear: size * 0.001,
+        },
+    );
+    let orthographic = mishmesh_runtime::cameras::view_pose(
+        eye,
+        centre - eye,
+        glam::Vec3::Y,
+        doc::Projection::Orthographic {
+            xmag: size,
+            ymag: size * 0.6,
+            zfar: size * 4.0,
+            znear: 0.0,
+        },
+    );
+    let existing: Vec<_> = {
+        let read = document.store();
+        read.rows::<doc::Node>()
+            .filter(|&n| read.get(doc::Node::CAMERA, n).unwrap().is_some())
+            .collect()
+    };
+    for view in [perspective, orthographic] {
+        document.set_view(Some(view));
+        if let Err(e) = document.run("camera.add_from_view", &json!({})) {
+            return vec![format!("camera from view: {e}")];
+        }
+    }
+    document.set_placement(centre.to_array());
+    if let Err(e) = document.run("camera.add", &json!({})) {
+        return vec![format!("adding a camera: {e}")];
+    }
+    document.set_view(Some(perspective));
+    for node in existing {
+        document.select(&[node], SelectMode::Replace);
+        if let Err(e) = document.run("camera.align_to_view", &json!({})) {
+            let e = e.to_string();
+            if !e.contains("animated") && !e.contains("shear") {
+                return vec![format!("aligning a camera: {e}")];
+            }
+        }
+    }
+    let read = document.store();
+    let cameras = read
+        .rows::<doc::Node>()
+        .filter(|&n| read.get(doc::Node::CAMERA, n).unwrap().is_some())
+        .count();
+    if cameras < 3 {
+        return vec![format!("only {cameras} camera nodes")];
+    }
+    Vec::new()
+}
+
 fn run_all(folder: &str, edit: fn(&mut Document) -> Vec<String>) {
     let samples = root().join("crates/gltf/tests/samples");
     let manifest: Vec<Value> = serde_json::from_slice(
@@ -390,6 +456,12 @@ fn sample_models_validate_after_restructuring() {
 #[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
 fn sample_models_validate_after_applying_transforms() {
     run_all("transforms", apply_transforms);
+}
+
+#[test]
+#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
+fn sample_models_validate_after_making_cameras() {
+    run_all("cameras", make_cameras);
 }
 
 #[test]

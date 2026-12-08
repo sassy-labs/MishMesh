@@ -390,6 +390,21 @@ void MainWindow::buildMenus()
             viewport->lookThrough(viewport->lookingThrough() ? 0 : m_viewports->cameraToLookThrough());
         });
         camera->setShortcuts({key(Qt::Key_0, Qt::AltModifier), key(Qt::Key_0, Qt::KeypadModifier)});
+        // Blender's Ctrl+Alt+Numpad 0 (Cmd+Option+0 on macOS): the active camera moves to the
+        // view, which then looks through it.
+        auto* align = viewpoint->addAction(tr("&Align Active Camera to View"), this, [this] {
+            ViewportWindow* viewport = m_viewports->activeViewport();
+            viewport->lookThrough(0);
+            viewport->placeAtTarget();
+            if (m_controller->run(QStringLiteral("camera.align_to_view"))) {
+                const rust::Vec<uint64_t> selection = m_controller->document().selection();
+                if (!selection.empty())
+                    viewport->lookThrough(selection.back());
+            }
+        });
+        align->setShortcuts({key(Qt::Key_0, Qt::ControlModifier | Qt::AltModifier),
+                             key(Qt::Key_0, Qt::KeypadModifier | Qt::ControlModifier | Qt::AltModifier)});
+        m_commands.insert(QStringLiteral("camera.align_to_view"), align);
         const auto syncViewpoint = [this, orthographic] {
             orthographic->setChecked(m_viewports->activeViewport()->isOrthographic());
         };

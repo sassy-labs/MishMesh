@@ -879,6 +879,41 @@ impl Viewport {
         (self.config.width, self.config.height)
     }
 
+    /// The view as a glTF camera node would hold it (ADR-0046), for Camera From View and Align
+    /// Active Camera to View: its eye and direction, and a lens with its field of view and
+    /// shape.
+    pub fn view_pose(&self) -> mishmesh_runtime::ViewPose {
+        let camera = &self.controller.camera;
+        let (width, height) = self.size();
+        let aspect = width as f32 / height.max(1) as f32;
+        let projection = if camera.orthographic {
+            let half = camera.half_height();
+            mishmesh_document::Projection::Orthographic {
+                xmag: half * aspect,
+                ymag: half,
+                // The camera sits at the eye, which sees as deep again past the target.
+                zfar: camera.distance * 2.0 + 100.0,
+                znear: 0.0,
+            }
+        } else {
+            let (znear, zfar) = camera
+                .clip
+                .unwrap_or(((camera.distance * 0.005).max(1e-4), f32::INFINITY));
+            mishmesh_document::Projection::Perspective {
+                aspect_ratio: Some(aspect),
+                yfov: camera.fov_y,
+                zfar: zfar.is_finite().then_some(zfar),
+                znear,
+            }
+        };
+        mishmesh_runtime::cameras::view_pose(
+            camera.eye(),
+            camera.target - camera.eye(),
+            camera.up(),
+            projection,
+        )
+    }
+
     pub fn camera(&self) -> &OrbitCamera {
         &self.controller.camera
     }

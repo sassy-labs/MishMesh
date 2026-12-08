@@ -51,8 +51,20 @@ pub struct Context {
     pub animations: bool,
     /// Where new objects go, in world space.
     pub placement: [f32; 3],
+    /// The active view, as a camera would see it, if a frontend set it.
+    pub view: Option<ViewPose>,
     /// The brush mode in edit mode (none outside it).
     pub brush: crate::brush::BrushMode,
+}
+
+/// A view as a glTF camera node would hold it (ADR-0046).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewPose {
+    /// The eye, in world space.
+    pub translation: [f32; 3],
+    /// Turns -Z to where the view looks and +Y to its up, `(x, y, z, w)`.
+    pub rotation: [f32; 4],
+    pub projection: mishmesh_document::Projection,
 }
 
 impl Context {
