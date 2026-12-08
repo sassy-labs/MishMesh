@@ -399,6 +399,72 @@ fn make_cameras(document: &mut Document) -> Vec<String> {
     Vec::new()
 }
 
+/// Every animation cleaned of redundant keys, then, where the scene has a skin, its first
+/// animation retargeted onto a copy of the scene (ADR-0047).
+fn clean_and_retarget(document: &mut Document) -> Vec<String> {
+    use mishmesh_runtime::anim::Playback;
+    let show = |document: &mut Document, animation| {
+        document.with_transaction("Show", |tx| {
+            let row = tx.rows::<Playback>().next();
+            let row = row.unwrap_or_else(|| tx.insert_row(Playback::default()));
+            tx.set(Playback::ANIMATION, row, Some(animation)).unwrap();
+        });
+    };
+    let animations: Vec<_> = document.store().rows::<doc::Animation>().collect();
+    for &animation in &animations {
+        show(document, animation);
+        if let Err(e) = document.run("anim.clean_keys", &json!({})) {
+            return vec![format!("cleaning keys: {e}")];
+        }
+    }
+    let skinned = {
+        let read = document.store();
+        read.rows::<doc::Node>()
+            .any(|n| read.get(doc::Node::SKIN, n).unwrap().is_some())
+    };
+    let Some(&first) = animations.first() else {
+        return Vec::new();
+    };
+    if !skinned {
+        return Vec::new();
+    }
+    let originals: Vec<_> = document.store().rows::<doc::Node>().collect();
+    let data = mishmesh_gltf::base64_encode(&document.export_glb());
+    if let Err(e) = document.run("import.model", &json!({"data": data})) {
+        return vec![format!("importing a copy: {e}")];
+    }
+    // The copy's channels joined the animations: only the originals move.
+    let copy_skinned = document.with_transaction("Set up", |tx| {
+        let channels: Vec<_> = tx
+            .rows::<doc::AnimationChannel>()
+            .filter(|&c| {
+                tx.get(doc::AnimationChannel::TARGET_NODE, c)
+                    .unwrap()
+                    .is_some_and(|n| !originals.contains(&n))
+            })
+            .collect();
+        for c in channels {
+            tx.delete(c).unwrap();
+        }
+        tx.rows::<doc::Node>()
+            .find(|&n| !originals.contains(&n) && tx.get(doc::Node::SKIN, n).unwrap().is_some())
+    });
+    let Some(copy_skinned) = copy_skinned else {
+        return vec!["the copy has no skin".into()];
+    };
+    if !document.store().contains(first) {
+        return Vec::new();
+    }
+    show(document, first);
+    document.select(&[copy_skinned], SelectMode::Replace);
+    match document.run("anim.retarget", &json!({})) {
+        Ok(()) => Vec::new(),
+        // A skin the animation doesn't move.
+        Err(e) if e.to_string().contains("no joint") => Vec::new(),
+        Err(e) => vec![format!("retargeting: {e}")],
+    }
+}
+
 fn run_all(folder: &str, edit: fn(&mut Document) -> Vec<String>) {
     let samples = root().join("crates/gltf/tests/samples");
     let manifest: Vec<Value> = serde_json::from_slice(
@@ -462,6 +528,12 @@ fn sample_models_validate_after_applying_transforms() {
 #[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
 fn sample_models_validate_after_making_cameras() {
     run_all("cameras", make_cameras);
+}
+
+#[test]
+#[ignore = "needs scripts/fetch-gltf-samples.py and npm install --prefix tools/gltf-validator"]
+fn sample_models_validate_after_cleaning_and_retargeting() {
+    run_all("animation", clean_and_retarget);
 }
 
 #[test]

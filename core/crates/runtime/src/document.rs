@@ -157,6 +157,8 @@ impl Document {
         crate::restructure::register(&mut commands);
         crate::transforms::register(&mut commands);
         crate::cameras::register(&mut commands);
+        crate::keyframes::register(&mut commands);
+        crate::retarget::register(&mut commands);
         crate::uv::register(&mut commands);
         crate::bake::register(&mut commands);
         crate::images::register(&mut commands);

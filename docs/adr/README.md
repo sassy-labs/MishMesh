@@ -52,6 +52,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0044](0044-restructuring-meshes.md) | Restructuring meshes | **Accepted** | — |
 | [0045](0045-node-transforms.md) | Node transforms | **Accepted** | — |
 | [0046](0046-making-cameras.md) | Making cameras | **Accepted** | — |
+| [0047](0047-cleaning-keys-and-retargeting.md) | Cleaning keys and retargeting | Proposed | — |
 
 ## Template
 

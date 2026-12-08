@@ -131,6 +131,9 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
     looks; Add → Camera From View with the view's eye and lens; and View → Viewpoint → Align
     Active Camera to View (Ctrl+Alt+Numpad 0), which then looks through it.*
 15. **Animation**: remove redundant keys, retarget a skinned animation to another skeleton.
+    *2026-12-08 (ADR-0047, Proposed): Animation → Clean Keys removes keys a curve can do without,
+    and channels that hold their node's rest; Animation → Retarget to Selected Skeleton pairs
+    joints by name and carries rotations over relative to each skeleton's rest pose.*
 16. **Partial export**: the selection only, or one accessor or image to a file.
 17. **Validation panel**: the Khronos validator's report in the app, not only in tests.
 

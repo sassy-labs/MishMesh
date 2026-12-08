@@ -1268,11 +1268,21 @@ void DopeSheet::contextMenuEvent(QContextMenuEvent* event)
             m_controller.run(QStringLiteral("anim.unshare"), {{"channel", QString::number(row.channel)}});
         });
         own->setEnabled(!row.shared.isEmpty());
+        menu.addAction(tr("Clean Keys"), this, [this, row] {
+            m_controller.run(QStringLiteral("anim.clean_keys"), {{"channels", QJsonArray{QString::number(row.channel)}}});
+        });
         menu.addSeparator();
     }
     if (!m_selection.isEmpty()) {
         menu.addAction(tr("Snap…"), this, [this] { snapMenu(QCursor::pos()); });
         menu.addAction(tr("Interpolation…"), this, [this] { interpolationMenu(QCursor::pos(), selectedChannels()); });
+        // Blender's Clean Keyframes, on the channels the selected keys belong to.
+        menu.addAction(tr("Clean Keys"), this, [this] {
+            QJsonArray channels;
+            for (quint64 channel : selectedChannels())
+                channels.append(QString::number(channel));
+            m_controller.run(QStringLiteral("anim.clean_keys"), {{"channels", channels}});
+        });
         menu.addAction(tr("Copy Keys"), this, [this] { m_clipboard = m_selection.values(); });
         menu.addAction(tr("Delete Keys"), this, &DopeSheet::deleteSelected);
     }
