@@ -1,6 +1,6 @@
 # 0052 — Separate the selection in edit mode
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-09
 
 ## Context

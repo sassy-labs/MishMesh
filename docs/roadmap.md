@@ -161,7 +161,7 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    *2026-12-09 (ADR-0051): B or Option-drag draws a box, C paints with a circle the
    wheel sizes; Shift adds, Ctrl/Cmd takes away.*
 5. **Separate** (P): move the selected points, edges or faces into a new mesh on a new node.
-   *2026-12-09 (ADR-0052, Proposed): P in edit mode moves the selected faces into a mesh on a
+   *2026-12-09 (ADR-0052): P in edit mode moves the selected faces into a mesh on a
    new node right after the edited one; editing carries on in what's left.*
 6. **Reparenting by dragging** in the outliner: drop a node on another to parent it, between
    nodes to reorder, and on the scene to unparent, keeping where it is in the world.
