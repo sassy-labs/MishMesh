@@ -138,8 +138,7 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
     *2026-12-08 (ADR-0048): Export… → Selected nodes only writes what Copy packages,
     where it is in the world; Save Image… writes an image's own bytes; Save Data… writes an
     accessor as CSV or as glTF stores it.*
-17. **Validation panel**: the Khronos validator's report in the app, not only in tests.
-18. **Typed values**: set a tool's value by typing it, and adjust the last operation afterwards.
+17. **Typed values**: set a tool's value by typing it, and adjust the last operation afterwards.
     *2026-12-09 (ADR-0049): typing while bevel, inset, extrude or loop cut runs sets
     its value, with units and arithmetic, shown by the pointer; the Adjust Last Operation panel
     (F9) re-runs the last bevel, shape, subdivide, decimate and the like with new values as one
@@ -147,4 +146,5 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);
-ACES tone mapping, exposure and background colour in the viewport; USDZ export.
+ACES tone mapping, exposure and background colour in the viewport; USDZ export; a validation
+panel, which needs a validator of our own (the Khronos one only runs in tests).
