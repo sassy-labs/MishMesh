@@ -140,6 +140,12 @@ void DocumentController::sync()
         emit changed(changes.document, changes.outliner, changes.selection, changes.pose);
     if (changes.interactivity)
         emit interactivityAffected();
+    // A modal tool ending commits nothing, yet makes its result the last operation (ADR-0049).
+    std::string last(m_document->last_operation());
+    if (last != m_lastOperation) {
+        m_lastOperation = std::move(last);
+        emit lastOperationChanged();
+    }
 }
 
 bool DocumentController::startTask(rust::Box<mishmesh::Task> task)

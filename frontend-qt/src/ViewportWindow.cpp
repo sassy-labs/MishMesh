@@ -414,10 +414,40 @@ void ViewportWindow::keyReleaseEvent(QKeyEvent* event)
     QWindow::keyReleaseEvent(event);
 }
 
+bool ViewportWindow::toolRunning() const
+{
+    return m_viewport && !(*m_viewport)->tool_value().empty();
+}
+
+// Keys that type a value while a modal tool runs (ADR-0049): digits, units, arithmetic.
+static bool typesValue(const QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_Backspace)
+        return true;
+    if (event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier | Qt::AltModifier))
+        return false;
+    const QString text = event->text();
+    if (text.size() != 1)
+        return false;
+    const QChar c = text.front();
+    return c.isLetterOrNumber() || QStringLiteral(".,+-*/()'\"% ").contains(c);
+}
+
 void ViewportWindow::keyPressEvent(QKeyEvent* event)
 {
     if (m_viewport)
         (*m_viewport)->set_modifiers(dragModifierBits(event->modifiers()));
+    if (toolRunning() && typesValue(event)) {
+        const bool erase = event->key() == Qt::Key_Backspace;
+        const std::string text = erase ? std::string() : mishmesh::utf8(event->text());
+        const bool taken = m_controller.edit([&](mishmesh::Document& document) {
+            return (*m_viewport)->type_value(document, text, erase);
+        });
+        if (taken) {
+            scheduleRender();
+            return;
+        }
+    }
     if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
         // Tab toggles edit mode here rather than as an app-wide shortcut, which would take Tab
         // away from moving between fields in the panels.
@@ -456,6 +486,13 @@ void ViewportWindow::resizeEvent(QResizeEvent* /*event*/)
 bool ViewportWindow::event(QEvent* event)
 {
     switch (event->type()) {
+    // While a tool runs, its typed value takes the keys menu shortcuts would (E, I, Backspace).
+    case QEvent::ShortcutOverride:
+        if (toolRunning() && typesValue(static_cast<QKeyEvent*>(event))) {
+            event->accept();
+            return true;
+        }
+        break;
     case QEvent::UpdateRequest:
         renderNow();
         return true;

@@ -28,7 +28,7 @@ use mishmesh_mesh::primitive::{
 use mishmesh_store::{Handle, Read, Transaction};
 use serde_json::Value;
 
-use crate::command::{Command, CommandError, CommandInfo, Context, Registry};
+use crate::command::{Command, CommandError, CommandInfo, Context, Param, Registry};
 use crate::edit::{Edited, modify};
 
 pub(crate) fn register(registry: &mut Registry) {
@@ -177,6 +177,73 @@ impl Command for AddShape {
         }
     }
 
+    fn params(&self) -> &'static [Param] {
+        match self.0 {
+            ShapeKind::Plane => {
+                const {
+                    &[
+                        Param::length("size", "Size", 2.0),
+                        Param::count("cuts", "Cuts", 1, 1, 256),
+                    ]
+                }
+            }
+            ShapeKind::Cube => {
+                const {
+                    &[
+                        Param::length("size", "Size", 2.0),
+                        Param::count("cuts", "Cuts", 1, 1, 128),
+                    ]
+                }
+            }
+            ShapeKind::UvSphere => {
+                const {
+                    &[
+                        Param::length("radius", "Radius", 1.0),
+                        Param::count("segments", "Segments", 32, 3, 512),
+                        Param::count("rings", "Rings", 16, 2, 256),
+                    ]
+                }
+            }
+            ShapeKind::IcoSphere => {
+                const {
+                    &[
+                        Param::length("radius", "Radius", 1.0),
+                        Param::count("subdivisions", "Subdivisions", 2, 1, 7),
+                    ]
+                }
+            }
+            ShapeKind::Cylinder => {
+                const {
+                    &[
+                        Param::length("radius", "Radius", 1.0),
+                        Param::length("depth", "Depth", 2.0),
+                        Param::count("segments", "Segments", 32, 3, 512),
+                    ]
+                }
+            }
+            ShapeKind::Cone => {
+                const {
+                    &[
+                        Param::length("radius_bottom", "Bottom Radius", 1.0),
+                        Param::length("radius_top", "Top Radius", 0.0),
+                        Param::length("depth", "Depth", 2.0),
+                        Param::count("segments", "Segments", 32, 3, 512),
+                    ]
+                }
+            }
+            ShapeKind::Torus => {
+                const {
+                    &[
+                        Param::length("major_radius", "Major Radius", 1.0),
+                        Param::length("minor_radius", "Minor Radius", 0.25),
+                        Param::count("major_segments", "Major Segments", 48, 3, 512),
+                        Param::count("minor_segments", "Minor Segments", 12, 3, 256),
+                    ]
+                }
+            }
+        }
+    }
+
     fn run(
         &self,
         tx: &mut Transaction<'_>,
@@ -251,6 +318,10 @@ impl Command for Subdivide {
         }
     }
 
+    fn params(&self) -> &'static [Param] {
+        const { &[Param::count("levels", "Levels", 1, 1, 4)] }
+    }
+
     fn poll(&self, context: &Context) -> bool {
         target_mesh(context).is_some()
     }
@@ -316,6 +387,10 @@ impl Command for Bevel {
         }
     }
 
+    fn params(&self) -> &'static [Param] {
+        const { &[Param::length("width", "Width", 0.1)] }
+    }
+
     fn poll(&self, context: &Context) -> bool {
         context.edit.is_some()
     }
@@ -367,6 +442,10 @@ impl Command for Decimate {
             menu: Some("Mesh"),
             shortcuts: &[],
         }
+    }
+
+    fn params(&self) -> &'static [Param] {
+        const { &[Param::factor("ratio", "Ratio", 0.5)] }
     }
 
     fn poll(&self, context: &Context) -> bool {

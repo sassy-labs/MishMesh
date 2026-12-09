@@ -49,7 +49,7 @@ pub use camera::{AxisView, OrbitCamera};
 use environment::Environment;
 pub use gizmo::{GizmoHandle, GizmoMode};
 use input::Controller;
-pub use input::Orientation;
+pub use input::{Orientation, ToolValue};
 pub use renderer::{Display, Lighting};
 
 /// The camera nodes of the shown scene, for choosing one to look through.
@@ -1176,6 +1176,20 @@ impl Viewport {
         self.controller.confirm(document, size)
     }
 
+    /// The running modal tool's value, if it has one: what the viewport shows by the pointer
+    /// (ADR-0049).
+    pub fn tool_value(&self) -> Option<ToolValue> {
+        self.controller.tool_value()
+    }
+
+    /// Typing while a modal tool runs (ADR-0049): `text` adds to what's been typed, `erase` takes
+    /// back a character. Returns whether the tool took it (redraw); if not, the key is the
+    /// frontend's.
+    pub fn type_value(&mut self, document: &mut Document, text: &str, erase: bool) -> bool {
+        let size = self.extent();
+        self.controller.type_value(document, size, text, erase)
+    }
+
     /// Starts the modal tool for command `id` (inset, so far) with the pointer at `x`, `y`.
     /// Returns whether it started; if not, run the command as usual.
     pub fn start_tool(&mut self, document: &mut Document, id: &str, x: f32, y: f32) -> bool {
@@ -1453,6 +1467,40 @@ impl Viewport {
                 .unwrap_or_else(|| "Camera".to_owned())
         };
         let label = [0.85, 0.85, 0.85, 1.0];
+        // A running tool's value, by the pointer (ADR-0049).
+        if let Some(tool) = self.controller.tool_value() {
+            let height = 8.0 * scale;
+            let value = match &tool.typed {
+                Some(typed) => format!("{typed}_"),
+                None => mishmesh_runtime::units::format(tool.value, tool.kind),
+            };
+            let text = format!("{}  {}", tool.label, value).to_uppercase();
+            let width = hud::text_width(&text, height);
+            let pad = Vec2::new(6.0, 5.0) * scale;
+            let corner = (self.controller.pointer_pixel() + Vec2::new(18.0, 18.0) * scale)
+                .min(size - Vec2::new(width, height) - pad * 2.0)
+                .max(Vec2::ZERO);
+            hud.rect(
+                corner,
+                corner + Vec2::new(width, height) + pad * 2.0,
+                [0.012, 0.012, 0.014, 0.85],
+            );
+            let color = if tool.valid {
+                if tool.typed.is_some() {
+                    [1.0, 0.75, 0.0, 1.0]
+                } else {
+                    label
+                }
+            } else {
+                [1.0, 0.25, 0.2, 1.0]
+            };
+            hud.text(
+                &text,
+                corner + pad + Vec2::new(width, height) * 0.5,
+                height,
+                color,
+            );
+        }
         if let (Some((min, max)), Some(node)) = (frame, self.controller.through) {
             // Outside the camera's frame is dimmed.
             let shade = [0.0, 0.0, 0.0, 0.55];

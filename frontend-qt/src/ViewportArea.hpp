@@ -35,6 +35,8 @@ public:
     void setViewportLayout(Layout layout);
 
     ViewportWindow* activeViewport() const { return m_viewports[m_active]; }
+    // The widget holding the active viewport, where the adjust panel sits (ADR-0049).
+    QWidget* activeContainer() const { return m_containers[m_active]; }
     // Viewport `index` (0 to 3), shown or not.
     ViewportWindow* viewport(int index) const { return m_viewports[index]; }
     // While the bottom panel is hidden, the bottom right view shows a button bringing it back,

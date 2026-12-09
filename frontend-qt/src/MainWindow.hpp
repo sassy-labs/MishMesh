@@ -13,6 +13,7 @@ class ContentBrowserPanel;
 class PreviewCache;
 class QAction;
 class QMenu;
+class AdjustPanel;
 class ViewportArea;
 
 class MainWindow final : public QMainWindow
@@ -99,6 +100,7 @@ private:
     PreviewCache* m_previews;
     ContentBrowserPanel* m_browser = nullptr;
     ViewportArea* m_viewports = nullptr;
+    AdjustPanel* m_adjust = nullptr;
     QAction* m_undo = nullptr;
     QAction* m_redo = nullptr;
     // Edit → Cut, Copy and Paste (ADR-0042): the selected nodes, or the asset browser's asset.

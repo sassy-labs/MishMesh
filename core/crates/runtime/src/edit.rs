@@ -25,7 +25,7 @@ use mishmesh_mesh::polygon::SelectDomain;
 use mishmesh_store::{Handle, Read, StoreError, Table, Transaction};
 use serde_json::Value;
 
-use crate::command::{Command, CommandError, CommandInfo, Context, MenuInfo, Registry};
+use crate::command::{Command, CommandError, CommandInfo, Context, MenuInfo, Param, Registry};
 
 /// The node whose mesh is in edit mode, and which elements clicks select. At most one row.
 #[derive(Table, Clone, Debug, Default, PartialEq)]
@@ -416,8 +416,10 @@ impl Command for DeleteElements {
     }
 }
 
-/// Extrudes the selection in place, leaving the copy selected to be moved (see
-/// [`mishmesh_mesh::polygon::PolygonMesh::extrude_selected`]). Nothing to extrude, nothing changes.
+/// Extrudes the selection, leaving the copy selected (see
+/// [`mishmesh_mesh::polygon::PolygonMesh::extrude_selected`]). Args: `{"offset": [x, y, z]}`
+/// moves the copy that far in the mesh's space (default: in place, for a frontend to move it
+/// interactively). Nothing to extrude, nothing changes.
 struct Extrude;
 
 impl Command for Extrude {
@@ -430,6 +432,10 @@ impl Command for Extrude {
         }
     }
 
+    fn params(&self) -> &'static [Param] {
+        const { &[Param::vector("offset", "Offset")] }
+    }
+
     fn poll(&self, context: &Context) -> bool {
         context.edit.is_some()
     }
@@ -438,9 +444,13 @@ impl Command for Extrude {
         &self,
         tx: &mut Transaction<'_>,
         context: &Context,
-        _args: &Value,
+        args: &Value,
     ) -> Result<(), CommandError> {
         let edit = context.edit.ok_or(CommandError::Disabled(self.info().id))?;
+        let offset = match args.get("offset") {
+            None | Some(Value::Null) => [0.0; 3],
+            Some(_) => crate::command::floats_arg::<3>(args, "offset")?.unwrap_or([0.0; 3]),
+        };
         let Some(editable) = editable(tx, edit.mesh) else {
             return Ok(());
         };
@@ -449,6 +459,12 @@ impl Command for Extrude {
         let Some(touched) = form.extrude_selected() else {
             return Ok(());
         };
+        if offset != [0.0; 3] {
+            for point in form.selected_points() {
+                let at = form.position(point);
+                form.set_position(point, [0, 1, 2].map(|i| at[i] + offset[i]));
+            }
+        }
         modify(tx, edit.mesh, |editable| {
             editable.form = form;
             (
@@ -477,6 +493,10 @@ impl Command for Inset {
             menu: Some("Mesh"),
             shortcuts: &["I"],
         }
+    }
+
+    fn params(&self) -> &'static [Param] {
+        const { &[Param::length("width", "Width", 0.0)] }
     }
 
     fn poll(&self, context: &Context) -> bool {
@@ -537,6 +557,10 @@ impl Command for LoopCut {
             menu: Some("Mesh"),
             shortcuts: &["Ctrl+R"],
         }
+    }
+
+    fn params(&self) -> &'static [Param] {
+        const { &[Param::count("cuts", "Cuts", 1, 1, 100)] }
     }
 
     fn poll(&self, context: &Context) -> bool {
@@ -615,6 +639,15 @@ impl Command for Merge {
             label,
             menu: Some("Mesh/Merge"),
             shortcuts: &[],
+        }
+    }
+
+    fn params(&self) -> &'static [Param] {
+        match self.0 {
+            MergeKind::Distance => {
+                const { &[Param::length("distance", "Distance", MERGE_DISTANCE)] }
+            }
+            MergeKind::Center | MergeKind::Collapse => &[],
         }
     }
 

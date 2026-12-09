@@ -58,6 +58,8 @@ pub struct Store {
     redo: Vec<UndoRecord>,
     group: Option<Group>,
     undo_limit: usize,
+    /// Changes whenever the undo history does (see [`Store::undo_serial`]).
+    undo_serial: u64,
     /// Per table: called inside the transaction after one of its rows is deleted.
     on_delete: Vec<Vec<Observer>>,
 }
@@ -96,6 +98,7 @@ impl Store {
             redo: Vec::new(),
             group: None,
             undo_limit: 256,
+            undo_serial: 0,
             on_delete: Vec::new(),
         }
     }
@@ -374,6 +377,14 @@ impl Store {
 
     // --- Undo ------------------------------------------------------------------------------
 
+    /// A number that changes whenever the undo history does: a step recorded (or added to the
+    /// open group), undone, redone, cancelled or cleared. Edits that can't be undone (session and
+    /// derived tables) leave it alone, so it tells whether the last step is still the one a caller
+    /// saw.
+    pub fn undo_serial(&self) -> u64 {
+        self.undo_serial
+    }
+
     pub fn can_undo(&self) -> bool {
         self.undo_label().is_some()
     }
@@ -400,6 +411,7 @@ impl Store {
     pub fn undo(&mut self) -> Option<Revision> {
         self.end_undo_group();
         let record = self.undo.pop()?;
+        self.undo_serial += 1;
         let (revision, inverse) = self.apply(record, Origin::Undo);
         self.redo.push(inverse);
         Some(revision)
@@ -408,6 +420,7 @@ impl Store {
     pub fn redo(&mut self) -> Option<Revision> {
         self.end_undo_group();
         let record = self.redo.pop()?;
+        self.undo_serial += 1;
         let (revision, inverse) = self.apply(record, Origin::Redo);
         self.undo.push(inverse);
         Some(revision)
@@ -437,10 +450,12 @@ impl Store {
     /// during a drag).
     pub fn cancel_undo_group(&mut self) -> Option<Revision> {
         let record = self.group.take()?.record?;
+        self.undo_serial += 1;
         Some(self.apply(record, Origin::Undo).0)
     }
 
     pub fn clear_undo(&mut self) {
+        self.undo_serial += 1;
         self.undo.clear();
         self.redo.clear();
         if let Some(group) = &mut self.group {
@@ -468,6 +483,7 @@ impl Store {
         touched: BTreeMap<TableId, TouchedRows>,
     ) {
         self.redo.clear();
+        self.undo_serial += 1;
         let Some(group) = &mut self.group else {
             self.push_undo(UndoRecord {
                 label,

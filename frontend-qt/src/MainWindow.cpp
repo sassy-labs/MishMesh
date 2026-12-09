@@ -1,5 +1,6 @@
 #include "MainWindow.hpp"
 
+#include "AdjustPanel.hpp"
 #include "DocumentController.hpp"
 #include "ExportDialog.hpp"
 #include "InspectorStyle.hpp"
@@ -32,7 +33,6 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
-#include <QInputDialog>
 #include <QSlider>
 #include <QWidgetAction>
 #include <QDockWidget>
@@ -119,6 +119,12 @@ MainWindow::MainWindow(const mishmesh::Gpu* gpu, QWidget* parent, bool python)
         row->addWidget(m_toolShelf);
         row->addWidget(m_viewports, 1);
         setCentralWidget(central);
+        // Adjust Last Operation (ADR-0049), in the active view's bottom left corner.
+        m_adjust = new AdjustPanel(*m_controller, this);
+        const auto anchor = [this] { m_adjust->setAnchor(m_viewports->activeContainer()); };
+        connect(m_viewports, &ViewportArea::activeViewportChanged, this, anchor);
+        connect(m_viewports, &ViewportArea::layoutChanged, this, anchor);
+        anchor();
     } else {
         setCentralWidget(placeholder(tr("Viewport unavailable")));
     }
@@ -269,6 +275,12 @@ void MainWindow::buildMenus()
     m_cut = edit->addAction(tr("Cu&t"), QKeySequence::Cut, this, [this] { copy(true); });
     m_copy = edit->addAction(tr("&Copy"), QKeySequence::Copy, this, [this] { copy(false); });
     m_paste = edit->addAction(tr("&Paste"), QKeySequence::Paste, this, &MainWindow::paste);
+    edit->addSeparator();
+    // Blender's F9; there's no Mac convention for it.
+    edit->addAction(tr("Adjust &Last Operation"), QKeySequence(Qt::Key_F9), this, [this] {
+        if (m_adjust)
+            m_adjust->focusFirstField();
+    });
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::updateActions);
     connect(qApp, &QApplication::focusChanged, this, &MainWindow::updateActions);
 
@@ -625,15 +637,6 @@ void MainWindow::addCommandActions()
             ViewportWindow* viewport = m_viewports->activeViewport();
             if (viewport->startTool(id))
                 return;
-            // Decimating asks how far.
-            if (id == QLatin1String("mesh.decimate")) {
-                bool ok = false;
-                const double percent = QInputDialog::getDouble(
-                    this, tr("Decimate"), tr("Keep this share of the triangles (%):"), 50.0, 1.0, 99.0, 0, &ok);
-                if (ok)
-                    m_controller->run(id, {{"ratio", percent / 100.0}});
-                return;
-            }
             // New objects go where the active view looks.
             viewport->placeAtTarget();
             m_controller->run(id);

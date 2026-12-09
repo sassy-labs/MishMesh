@@ -59,14 +59,15 @@ pub mod slice;
 pub mod stats;
 pub mod transfer;
 pub mod transforms;
+pub mod units;
 pub mod uv;
 pub mod variants;
 
 pub use command::{
-    Command, CommandError, CommandInfo, Context, MenuInfo, Registry, ViewPose, floats_arg,
-    handle_arg, pack, unpack,
+    Command, CommandError, CommandInfo, Context, MenuInfo, Param, ParamKind, Registry, ViewPose,
+    floats_arg, handle_arg, pack, unpack,
 };
-pub use document::{Changes, Document};
+pub use document::{Changes, Document, LastOperation};
 /// Export options (ADR-0018), for File → Export….
 pub use mishmesh_gltf::{
     Compression, ExportOptions, ExtensionUse, Ktx2Mode, Quantization, TextureCompression,

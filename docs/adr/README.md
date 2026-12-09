@@ -54,6 +54,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0046](0046-making-cameras.md) | Making cameras | **Accepted** | — |
 | [0047](0047-cleaning-keys-and-retargeting.md) | Cleaning keys and retargeting | **Accepted** | — |
 | [0048](0048-partial-export.md) | Partial export | **Accepted** | — |
+| [0049](0049-typed-values-and-adjust-last-operation.md) | Typed values and Adjust Last Operation | Proposed | — |
 
 ## Template
 

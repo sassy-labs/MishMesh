@@ -16,6 +16,12 @@
 //! the cuts across the ring of the edge under the pointer, the wheel setting how many. A left
 //! click or Return confirms (one undo step), a right click or Esc cancels.
 //!
+//! While one of those four runs, typing sets its value instead of the pointer (ADR-0049): bevel's
+//! and inset's width, extrude's distance along the selection's normal, loop cut's number of cuts.
+//! The text reads as [`mishmesh_runtime::units`] does (`5cm`, `0.1*2`); Backspace takes back a
+//! character, and with nothing typed the pointer has the value again. On confirming, the tool's
+//! result becomes the document's last operation, to adjust afterwards.
+//!
 //! The knife (`mesh.knife`) and bisect (`mesh.bisect`) draw first and cut once. The knife's
 //! clicks add points to its path (snapping to points, then edges, Ctrl to an edge's middle, Shift
 //! to neither) and previews the cut on to the pointer; Return confirms, Esc or a right click
@@ -107,6 +113,7 @@ enum Gesture {
         per_pixel: f32,
         /// The inner rim's points: where they are at zero width, and their offset per unit width.
         start: Vec<(u32, Vec3, Vec3)>,
+        width: f32,
     },
     /// The extrude tool: the new elements follow the pointer from where they were extruded,
     /// along `direction` (the selection's normal, in Local orientation) or else in the plane
@@ -118,6 +125,10 @@ enum Gesture {
         to_mesh: Mat4,
         /// The selected points and where they start, in world space.
         start: Vec<(u32, Vec3)>,
+        /// The selection's normal in world space, which a typed distance follows.
+        normal: Option<Vec3>,
+        /// How far the points have moved, in world space.
+        delta: Vec3,
     },
     /// The knife: the path clicked so far and the point under the pointer.
     Knife {
@@ -191,6 +202,20 @@ pub(crate) struct Controller {
     last_pointer: Vec2,
     /// The brush ring under the pointer, in sculpt and weight paint modes.
     pub brush_hover: Option<crate::brushes::Hover>,
+    /// What's been typed while a tool runs, which sets its value instead of the pointer.
+    typed: Option<String>,
+}
+
+/// A running tool's value, as the viewport shows it by the pointer (ADR-0049).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolValue {
+    pub label: &'static str,
+    pub kind: mishmesh_runtime::ParamKind,
+    pub value: f64,
+    /// What's been typed, if anything; the value is the pointer's otherwise.
+    pub typed: Option<String>,
+    /// Whether the typed text reads as a value (the value stays the last one that did).
+    pub valid: bool,
 }
 
 /// The view turning towards an axis view, a frame at a time.
@@ -225,6 +250,7 @@ impl Default for Controller {
             pointer: Vec2::ZERO,
             last_pointer: Vec2::ZERO,
             brush_hover: None,
+            typed: None,
         }
     }
 }
@@ -362,6 +388,7 @@ impl Controller {
         if !matches!(self.gesture, Gesture::Idle) || document.edit_mode().is_none() {
             return false;
         }
+        self.typed = None;
         match id {
             "mesh.inset" => self.start_inset(document, size, pixel),
             "mesh.bevel" => self.start_bevel(document, size, pixel),
@@ -456,10 +483,9 @@ impl Controller {
             })
             .collect();
         let origin = start.iter().map(|&(_, at)| at).sum::<Vec3>() / start.len().max(1) as f32;
+        let normal = normal_frame(&editable.form, state.domain, world).map(|axes| axes[2]);
         let direction = match self.orientation {
-            Orientation::Local => {
-                normal_frame(&editable.form, state.domain, world).map(|axes| axes[2])
-            }
+            Orientation::Local => normal,
             Orientation::Global => None,
         };
         let view = View::new(&self.camera, size);
@@ -470,6 +496,8 @@ impl Controller {
             grab,
             to_mesh: world.inverse(),
             start,
+            normal,
+            delta: Vec3::ZERO,
         };
         self.hot = None;
         true
@@ -563,6 +591,7 @@ impl Controller {
                 0.0
             },
             start,
+            width: 0.0,
         };
         self.hot = None;
         true
@@ -594,10 +623,22 @@ impl Controller {
             }
             return true;
         }
+        self.typed = None;
         match self.gesture {
             Gesture::Inset { .. } | Gesture::Extrude { .. } | Gesture::Bevel { .. } => {
+                // What an adjusted run does: the tool's command, with the value it ended at.
+                let (id, args) = match &self.gesture {
+                    Gesture::Inset { width, .. } => ("mesh.inset", json!({ "width": width })),
+                    Gesture::Bevel { width, .. } => ("mesh.bevel", json!({ "width": width })),
+                    Gesture::Extrude { to_mesh, delta, .. } => (
+                        "mesh.extrude",
+                        json!({ "offset": to_mesh.transform_vector3(*delta).to_array() }),
+                    ),
+                    _ => unreachable!(),
+                };
                 self.gesture = Gesture::Idle;
                 document.end_interaction();
+                document.remember_operation(id, &args);
                 true
             }
             // Loop cut needs an edge to cut; without one it carries on.
@@ -620,11 +661,149 @@ impl Controller {
         let Gesture::LoopCut { cuts, scroll, .. } = &mut self.gesture else {
             return false;
         };
+        if self.typed.is_some() {
+            return true;
+        }
         *scroll += steps;
         let whole = scroll.trunc();
         *scroll -= whole;
         *cuts = (*cuts as i64 + whole as i64).clamp(1, 100) as u32;
         true
+    }
+
+    /// Where the pointer is, in pixels.
+    pub fn pointer_pixel(&self) -> Vec2 {
+        self.last_pointer
+    }
+
+    /// The running tool's value, for showing by the pointer; `None` when no tool with one runs.
+    pub fn tool_value(&self) -> Option<ToolValue> {
+        use mishmesh_runtime::ParamKind;
+        let (label, kind, value) = match &self.gesture {
+            Gesture::Bevel { width, .. } | Gesture::Inset { width, .. } => {
+                ("Width", ParamKind::Length, f64::from(*width))
+            }
+            Gesture::Extrude {
+                normal,
+                direction,
+                delta,
+                ..
+            } => {
+                let along = direction.or(*normal);
+                let distance = along.map_or(delta.length(), |n| delta.dot(n));
+                ("Distance", ParamKind::Length, f64::from(distance))
+            }
+            Gesture::LoopCut { cuts, .. } => ("Cuts", ParamKind::Count, f64::from(*cuts)),
+            _ => return None,
+        };
+        let valid = self
+            .typed
+            .as_deref()
+            .is_none_or(|text| mishmesh_runtime::units::parse(text, kind).is_some());
+        Some(ToolValue {
+            label,
+            kind,
+            value,
+            typed: self.typed.clone(),
+            valid,
+        })
+    }
+
+    /// Text typed while a tool runs: `text` is added to what's been typed so far, or with
+    /// `erase` the last character is taken back. Returns whether a tool took it (redraw).
+    pub fn type_value(
+        &mut self,
+        document: &mut Document,
+        size: Vec2,
+        text: &str,
+        erase: bool,
+    ) -> bool {
+        let Some(current) = self.tool_value() else {
+            return false;
+        };
+        // Extrude needs a direction for a typed distance.
+        if let Gesture::Extrude {
+            normal: None,
+            direction: None,
+            ..
+        } = self.gesture
+        {
+            return false;
+        }
+        let mut typed = self.typed.take().unwrap_or_default();
+        if erase {
+            typed.pop();
+        } else {
+            typed.push_str(text);
+        }
+        if typed.is_empty() {
+            // The pointer has the value again, from where it is now.
+            self.typed = None;
+            let _ = self.pointer_move(document, size, self.last_pointer);
+            return true;
+        }
+        let value = mishmesh_runtime::units::parse(&typed, current.kind);
+        self.typed = Some(typed);
+        if let Some(value) = value {
+            self.set_tool_value(document, value);
+        }
+        true
+    }
+
+    /// Sets the running tool's value (in the mesh's units, or a count), applying it. Returns
+    /// whether anything changed.
+    fn set_tool_value(&mut self, document: &mut Document, value: f64) -> bool {
+        match &mut self.gesture {
+            Gesture::Bevel { width, .. } => {
+                let wanted = value.max(0.0) as f32;
+                if (wanted - *width).abs() <= f32::EPSILON {
+                    return false;
+                }
+                *width = wanted;
+                // Again from the unbevelled mesh.
+                document.cancel_interaction();
+                document.begin_interaction("Bevel");
+                if wanted > 0.0 {
+                    let _ = document.run("mesh.bevel", &json!({ "width": wanted }));
+                }
+                true
+            }
+            Gesture::Inset { start, width, .. } => {
+                let wanted = value.max(0.0) as f32;
+                *width = wanted;
+                let moved: Vec<(u32, [f32; 3])> = start
+                    .iter()
+                    .map(|&(point, at, offset)| (point, (at + offset * wanted).to_array()))
+                    .collect();
+                document.move_points(&moved);
+                true
+            }
+            Gesture::Extrude {
+                direction,
+                normal,
+                to_mesh,
+                start,
+                delta,
+                ..
+            } => {
+                let Some(along) = direction.or(*normal) else {
+                    return false;
+                };
+                *delta = along * value as f32;
+                let (to_mesh, delta) = (*to_mesh, *delta);
+                let moved: Vec<(u32, [f32; 3])> = start
+                    .iter()
+                    .map(|&(point, at)| (point, to_mesh.transform_point3(at + delta).to_array()))
+                    .collect();
+                document.move_points(&moved);
+                true
+            }
+            Gesture::LoopCut { cuts, .. } => {
+                let wanted = value.round().clamp(1.0, 100.0) as u32;
+                std::mem::replace(cuts, wanted) != wanted
+            }
+            _ => false,
+        }
     }
 
     /// What a running tool draws instead of the gizmo: loop cut's preview, nothing for inset.
@@ -1096,12 +1275,20 @@ impl Controller {
                 document.move_points(&moved);
                 true
             }
+            // The value is typed; only its readout follows the pointer.
+            Gesture::Extrude { .. } | Gesture::Bevel { .. } | Gesture::Inset { .. }
+                if self.typed.is_some() =>
+            {
+                true
+            }
             Gesture::Extrude {
                 origin,
                 direction,
                 grab,
                 to_mesh,
                 start,
+                delta: moved_by,
+                ..
             } => {
                 let view = View::new(&self.camera, size);
                 let Some(at) = extrude_point(&view, *origin, *direction, pointer) else {
@@ -1113,6 +1300,7 @@ impl Controller {
                         / if modifiers.shift { 10.0 } else { 1.0 };
                     delta = (delta / step).round() * step;
                 }
+                *moved_by = delta;
                 let to_mesh = *to_mesh;
                 let moved: Vec<(u32, [f32; 3])> = start
                     .iter()
@@ -1125,33 +1313,21 @@ impl Controller {
                 centre,
                 initial,
                 per_pixel,
-                width,
+                ..
             } => {
                 let wanted = (pixel.distance(*centre) - *initial).max(0.0) * *per_pixel;
-                if (wanted - *width).abs() <= f32::EPSILON {
-                    return false;
-                }
-                *width = wanted;
-                // Again from the unbevelled mesh.
-                document.cancel_interaction();
-                document.begin_interaction("Bevel");
-                if wanted > 0.0 {
-                    let _ = document.run("mesh.bevel", &json!({ "width": wanted }));
-                }
+                self.set_tool_value(document, f64::from(wanted));
+                // The readout follows the pointer either way.
                 true
             }
             Gesture::Inset {
                 centre,
                 initial,
                 per_pixel,
-                start,
+                ..
             } => {
                 let width = (*initial - pixel.distance(*centre)).max(0.0) * *per_pixel;
-                let moved: Vec<(u32, [f32; 3])> = start
-                    .iter()
-                    .map(|&(point, at, offset)| (point, (at + offset * width).to_array()))
-                    .collect();
-                document.move_points(&moved);
+                self.set_tool_value(document, f64::from(width));
                 true
             }
             Gesture::Knife { .. } => {
@@ -1171,7 +1347,9 @@ impl Controller {
                 let Gesture::LoopCut { edge, .. } = &mut self.gesture else {
                     unreachable!()
                 };
-                std::mem::replace(edge, under) != under
+                *edge = under;
+                // The readout follows the pointer.
+                true
             }
         }
     }
@@ -1300,6 +1478,7 @@ impl Controller {
 
     /// Esc: abandons a gizmo drag or a modal tool, putting everything back.
     pub fn cancel(&mut self, document: &mut Document) -> bool {
+        self.typed = None;
         match self.gesture {
             Gesture::Gizmo { .. }
             | Gesture::Value { .. }
@@ -1711,6 +1890,91 @@ mod tests {
         document.undo();
         assert_eq!(document.editable().unwrap().form.face_count(), 1);
         assert_eq!(document.undo_label(), Some("Select All"));
+    }
+
+    #[test]
+    fn typed_values_set_a_tool_and_it_can_be_adjusted_afterwards() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        document.run("mesh.edit", &json!({})).unwrap();
+        document.run("mesh.select_faces", &json!({})).unwrap();
+        document.run("mesh.select_all", &json!({})).unwrap();
+        let start = screen(&controller, Vec3::new(3.0, 0.0, 0.0));
+        let corners = |document: &Document| {
+            let form = document.editable().unwrap().form.clone();
+            form.selected_points()
+                .iter()
+                .map(|&p| form.position(p)[0].abs())
+                .fold(0.0f32, f32::max)
+        };
+
+        assert!(
+            !controller.type_value(&mut document, SIZE, "1", false),
+            "no tool"
+        );
+        assert!(controller.start_tool(&mut document, SIZE, start, "mesh.inset"));
+        assert_eq!(controller.tool_value().unwrap().label, "Width");
+        assert!(controller.type_value(&mut document, SIZE, "25", false));
+        assert!(controller.type_value(&mut document, SIZE, "cm", false));
+        let tool = controller.tool_value().unwrap();
+        assert_eq!(tool.typed.as_deref(), Some("25cm"));
+        assert!(tool.valid);
+        assert!((corners(&document) - 0.75).abs() < 1e-4);
+        // The pointer no longer moves it.
+        let closer = screen(&controller, Vec3::new(2.5, 0.0, 0.0));
+        controller.pointer_move(&mut document, SIZE, closer);
+        assert!((corners(&document) - 0.75).abs() < 1e-4);
+        // Half a word is shown as typed, and leaves the last good value.
+        controller.type_value(&mut document, SIZE, "+", false);
+        assert!(!controller.tool_value().unwrap().valid);
+        assert!((corners(&document) - 0.75).abs() < 1e-4);
+        // Erasing everything gives the pointer the value back.
+        for _ in 0..5 {
+            controller.type_value(&mut document, SIZE, "", true);
+        }
+        assert_eq!(controller.tool_value().unwrap().typed, None);
+        assert!((corners(&document) - 0.5).abs() < 1e-3);
+        controller.type_value(&mut document, SIZE, "0.1", false);
+        assert!(controller.confirm(&mut document, SIZE));
+        assert!(controller.tool_value().is_none());
+
+        // The inset is the last operation, and adjusting it is still one step.
+        let last = document.last_operation().unwrap();
+        assert_eq!(last.id, "mesh.inset");
+        assert!((last.args["width"].as_f64().unwrap() - 0.1).abs() < 1e-6);
+        document.adjust_last(&json!({"width": 0.4})).unwrap();
+        assert!((corners(&document) - 0.6).abs() < 1e-4);
+        document.undo();
+        assert_eq!(document.editable().unwrap().form.face_count(), 1);
+
+        // Extrude goes a typed distance along the normal.
+        assert!(controller.start_tool(&mut document, SIZE, start, "mesh.extrude"));
+        controller.type_value(&mut document, SIZE, "2", false);
+        let heights = |document: &Document| {
+            let form = document.editable().unwrap().form.clone();
+            form.selected_points()
+                .iter()
+                .map(|&p| form.position(p)[2])
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            heights(&document)
+                .iter()
+                .all(|z| (z.abs() - 2.0).abs() < 1e-4)
+        );
+        assert!(controller.confirm(&mut document, SIZE));
+        assert_eq!(document.last_operation().unwrap().id, "mesh.extrude");
+        document
+            .adjust_last(&json!({"offset": [0.0, 0.0, 0.5]}))
+            .unwrap();
+        assert!(heights(&document).iter().all(|z| (z - 0.5).abs() < 1e-4));
+
+        // Esc forgets what was typed.
+        assert!(controller.start_tool(&mut document, SIZE, start, "mesh.loop_cut"));
+        controller.type_value(&mut document, SIZE, "3", false);
+        assert_eq!(controller.tool_value().unwrap().value, 3.0);
+        controller.cancel(&mut document);
+        assert!(controller.tool_value().is_none());
     }
 
     #[test]

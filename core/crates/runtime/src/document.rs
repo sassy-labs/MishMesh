@@ -72,6 +72,34 @@ pub struct Document {
     /// The running physics simulation, if any (ADR-0029), and the table its poses go in.
     simulation: Option<Box<crate::physics::Simulation>>,
     physics_pose: TableId,
+    /// The last command with parameters that ran, for Adjust Last Operation (ADR-0049).
+    last: Option<Remembered>,
+    /// The undo serial when the outermost interaction began, so a modal tool that changed
+    /// nothing isn't remembered.
+    interaction_serial: u64,
+}
+
+/// The last operation, as frontends show it for adjusting (ADR-0049).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastOperation {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// The arguments it ran with.
+    pub args: Value,
+    pub params: &'static [crate::command::Param],
+}
+
+/// A run worth adjusting, and what has to be unchanged for adjusting it to make sense.
+#[derive(Clone, Debug)]
+struct Remembered {
+    operation: LastOperation,
+    /// The store's undo serial right after it: any other undoable change since ends it.
+    undo_serial: u64,
+    /// The selection and edit mode it ran with, which aren't undoable themselves.
+    selection: Vec<Handle<Node>>,
+    edit: Option<EditState>,
+    placement: [f32; 3],
+    view: Option<crate::command::ViewPose>,
 }
 
 impl Default for Document {
@@ -223,6 +251,8 @@ impl Document {
             pose_override: store.table_id::<anim::PoseOverride>(),
             physics_pose: store.table_id::<crate::physics::PhysicsPose>(),
             simulation: None,
+            last: None,
+            interaction_serial: 0,
             shown_variant: store.table_id::<crate::variants::ShownVariant>(),
             viewed_scene: store.table_id::<crate::scenes::ViewedScene>(),
             store,
@@ -329,6 +359,106 @@ impl Document {
         let mut tx = self.store.begin(info.label);
         command.run(&mut tx, &context, args)?;
         tx.commit();
+        if !command.params().is_empty() {
+            self.remember(info, command.params(), args.clone(), context);
+        }
+        Ok(())
+    }
+
+    fn remember(
+        &mut self,
+        info: crate::command::CommandInfo,
+        params: &'static [crate::command::Param],
+        args: Value,
+        context: Context,
+    ) {
+        self.last = Some(Remembered {
+            operation: LastOperation {
+                id: info.id,
+                label: info.label,
+                args,
+                params,
+            },
+            undo_serial: self.store.undo_serial(),
+            // As the command left them.
+            selection: selection::selected(&self.store),
+            edit: edit::current(&self.store),
+            placement: context.placement,
+            view: context.view,
+        });
+    }
+
+    /// The parameters command `id` offers fields for (ADR-0049); empty for unknown commands.
+    pub fn command_params(&self, id: &str) -> &'static [crate::command::Param] {
+        self.commands
+            .get(id)
+            .map_or(&[], |command| command.params())
+    }
+
+    /// The last operation, if it can still be adjusted: a command with parameters whose undo
+    /// step is still the last one, with the same selection, and no interaction open (ADR-0049).
+    pub fn last_operation(&self) -> Option<&LastOperation> {
+        let last = self.last.as_ref()?;
+        let still = self.interactions == 0
+            && last.undo_serial == self.store.undo_serial()
+            && last.selection == selection::selected(&self.store)
+            && last.edit == edit::current(&self.store);
+        still.then_some(&last.operation)
+    }
+
+    /// Records a modal tool's result as the last operation, as if command `id` had run with
+    /// `args` (ADR-0049): after the tool's interaction ends, so adjusting it undoes the whole
+    /// interaction and runs `id` once. The tool's interaction should have started from the same
+    /// selection. Does nothing for a command without parameters, or if the interaction recorded
+    /// no change.
+    pub fn remember_operation(&mut self, id: &str, args: &Value) {
+        let Some(command) = self.commands.get(id) else {
+            return;
+        };
+        // Nothing recorded since the interaction began: there's no step to adjust.
+        if command.params().is_empty() || self.store.undo_serial() == self.interaction_serial {
+            return;
+        }
+        let context = self.context();
+        self.remember(command.info(), command.params(), args.clone(), context);
+    }
+
+    /// Adjust Last Operation (ADR-0049): undoes the last operation and runs it again with `args`
+    /// over the ones it had (so arguments without a field, such as a loop cut's edge, stay), from
+    /// the same placement and view, as one undo step. If the new run fails the old result comes
+    /// back and the error is returned.
+    pub fn adjust_last(&mut self, args: &Value) -> Result<(), CommandError> {
+        let Some(operation) = self.last_operation().cloned() else {
+            return Err(CommandError::InvalidArguments(
+                "there's no last operation to adjust".into(),
+            ));
+        };
+        let remembered = self.last.clone().expect("checked above");
+        let mut merged = operation.args.clone();
+        match (&mut merged, args) {
+            (Value::Object(merged), Value::Object(args)) => {
+                for (key, value) in args {
+                    merged.insert(key.clone(), value.clone());
+                }
+            }
+            (merged, args) => *merged = args.clone(),
+        }
+        let (placement, view) = (self.placement, self.view);
+        self.placement = remembered.placement;
+        self.view = remembered.view;
+        self.store.undo();
+        let result = self.run(operation.id, &merged);
+        self.placement = placement;
+        self.view = view;
+        if let Err(error) = result {
+            self.store.redo();
+            // Still the same step as before.
+            self.last = Some(Remembered {
+                undo_serial: self.store.undo_serial(),
+                ..remembered
+            });
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -472,6 +602,7 @@ impl Document {
     pub fn begin_interaction(&mut self, label: &str) {
         if self.interactions == 0 {
             self.store.begin_undo_group(label);
+            self.interaction_serial = self.store.undo_serial();
             self.stroke = None;
         }
         self.interactions += 1;

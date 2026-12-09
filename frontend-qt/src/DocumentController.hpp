@@ -84,6 +84,8 @@ public:
     double taskProgress() const;
 
 signals:
+    // The operation Adjust Last Operation would change came or went (ADR-0049).
+    void lastOperationChanged();
     // A task started or got further.
     void taskChanged();
     // The task stopped: `applied` if its result is in the document (`message` then says what it
@@ -110,4 +112,6 @@ private:
     bool m_interacting = false;
     std::optional<rust::Box<mishmesh::Task>> m_task;
     QTimer m_taskTimer;
+    // The last operation as JSON, as the core last reported it.
+    std::string m_lastOperation;
 };

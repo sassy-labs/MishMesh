@@ -307,6 +307,16 @@ mod ffi {
         fn run(self: &mut Document, id: &str, args_json: &str) -> Result<()>;
         /// Whether the command can run now.
         fn can_run(self: &Document, id: &str) -> bool;
+        /// The arguments command `id` offers fields for (ADR-0049), as a JSON array of
+        /// `{"name", "label", "kind", "default", "min", "max"}`; kind is length, count, factor or
+        /// vector.
+        fn command_params(self: &Document, id: &str) -> String;
+        /// The last operation, if it can still be adjusted (ADR-0049), as JSON: `{"id", "label",
+        /// "args", "params"}`; empty if there's none.
+        fn last_operation(self: &Document) -> String;
+        /// Undoes the last operation and runs it again with `args_json` over its arguments, as one
+        /// undo step (ADR-0049).
+        fn adjust_last(self: &mut Document, args_json: &str) -> Result<()>;
 
         fn undo(self: &mut Document) -> bool;
         fn redo(self: &mut Document) -> bool;
@@ -443,6 +453,12 @@ mod ffi {
         /// `{"table", "row", "column", "name"?, "target"?}`.
         fn accessor_file(document: &Document, at: &str, format: &str) -> Result<Vec<u8>>;
 
+        /// A typed value for a parameter of `kind` (length, count, factor or vector), read with
+        /// units and arithmetic (ADR-0049): `5cm`, `0.1*2`, `50%`. NaN if it doesn't read.
+        fn parse_value(text: &str, kind: &str) -> f64;
+        /// How a value of `kind` reads in a field: `0.1 m`, `50%`, `3`.
+        fn format_value(value: f64, kind: &str) -> String;
+
         /// Creates a viewport for a native window at `width` × `height` physical pixels. The
         /// window must stay alive until the viewport is destroyed. Model thread.
         unsafe fn create_viewport(
@@ -481,6 +497,17 @@ mod ffi {
         fn cancel(self: &mut Viewport, document: &mut Document) -> bool;
         /// Confirms a modal tool (Return). Returns whether one was running.
         fn confirm(self: &mut Viewport, document: &mut Document) -> bool;
+        /// The running modal tool's value (ADR-0049), as JSON: `{"label", "kind", "value",
+        /// "typed"?, "valid"}`; empty when no tool with a value runs.
+        fn tool_value(self: &Viewport) -> String;
+        /// Typing while a modal tool runs: `text` adds to the typed value, `erase` takes back a
+        /// character. Returns whether the tool took it (redraw); if not, the key is the app's.
+        fn type_value(
+            self: &mut Viewport,
+            document: &mut Document,
+            text: &str,
+            erase: bool,
+        ) -> bool;
         /// Starts command `id`'s modal tool (inset, so far) with the pointer at `x`, `y`.
         /// Returns whether it started; if not, run the command as usual.
         fn start_tool(
@@ -793,6 +820,23 @@ fn image_pixels(document: &Document, table: &str, row: u64) -> ffi::ImagePixels 
     }
 }
 
+fn param_kind(kind: &str) -> mishmesh_runtime::ParamKind {
+    match kind {
+        "count" => mishmesh_runtime::ParamKind::Count,
+        "factor" => mishmesh_runtime::ParamKind::Factor,
+        "vector" => mishmesh_runtime::ParamKind::Vector,
+        _ => mishmesh_runtime::ParamKind::Length,
+    }
+}
+
+fn parse_value(text: &str, kind: &str) -> f64 {
+    mishmesh_runtime::units::parse(text, param_kind(kind)).unwrap_or(f64::NAN)
+}
+
+fn format_value(value: f64, kind: &str) -> String {
+    mishmesh_runtime::units::format(value, param_kind(kind))
+}
+
 fn image_file(document: &Document, table: &str, row: u64) -> ffi::FileBytes {
     match mishmesh_runtime::files::image_file(document.doc().store(), table, row) {
         Some((bytes, extension)) => ffi::FileBytes {
@@ -931,6 +975,23 @@ impl Viewport {
 
     fn start_tool(&mut self, document: &mut Document, id: &str, x: f32, y: f32) -> bool {
         self.0.start_tool(&mut document.doc_mut(), id, x, y)
+    }
+
+    fn tool_value(&self) -> String {
+        self.0.tool_value().map_or_else(String::new, |tool| {
+            serde_json::json!({
+                "label": tool.label,
+                "kind": tool.kind.name(),
+                "value": tool.value,
+                "typed": tool.typed,
+                "valid": tool.valid,
+            })
+            .to_string()
+        })
+    }
+
+    fn type_value(&mut self, document: &mut Document, text: &str, erase: bool) -> bool {
+        self.0.type_value(&mut document.doc_mut(), text, erase)
     }
 
     fn wheel(&mut self, steps: f32) -> bool {
@@ -1523,6 +1584,41 @@ impl Document {
 
     fn can_run(&self, id: &str) -> bool {
         self.doc().can_run(id)
+    }
+
+    fn command_params(&self, id: &str) -> String {
+        let params: Vec<serde_json::Value> = self
+            .doc()
+            .command_params(id)
+            .iter()
+            .map(mishmesh_runtime::Param::to_json)
+            .collect();
+        serde_json::Value::from(params).to_string()
+    }
+
+    fn last_operation(&self) -> String {
+        self.doc()
+            .last_operation()
+            .map_or_else(String::new, |last| {
+                let params: Vec<serde_json::Value> = last
+                    .params
+                    .iter()
+                    .map(mishmesh_runtime::Param::to_json)
+                    .collect();
+                serde_json::json!({
+                    "id": last.id,
+                    "label": last.label,
+                    "args": last.args,
+                    "params": params,
+                })
+                .to_string()
+            })
+    }
+
+    fn adjust_last(&mut self, args_json: &str) -> Result<(), String> {
+        let args: serde_json::Value =
+            serde_json::from_str(args_json).map_err(|e| format!("adjusted arguments: {e}"))?;
+        self.doc_mut().adjust_last(&args).map_err(|e| e.to_string())
     }
 
     fn run(&mut self, id: &str, args_json: &str) -> Result<(), String> {

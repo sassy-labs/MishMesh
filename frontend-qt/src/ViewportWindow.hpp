@@ -96,6 +96,9 @@ public:
     void frameSelection();
     void centerOnSelection();
 
+    // Whether a modal tool with a value runs (bevel, inset, extrude, loop cut), which takes typed
+    // keys (ADR-0049).
+    bool toolRunning() const;
     // Starts command `id`'s modal tool (such as inset) at the mouse pointer. Returns whether it
     // started; if not, the command should run as usual.
     bool startTool(const QString& id);

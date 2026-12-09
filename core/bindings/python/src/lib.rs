@@ -406,6 +406,52 @@ impl PyDocument {
         result
     }
 
+    /// The arguments command `id` offers fields for: a list of dicts with `name`, `label`,
+    /// `kind` (length, count, factor or vector), `default`, `min` and `max` (ADR-0049).
+    fn command_params(&self, py: Python<'_>, id: &str) -> PyResult<Py<PyAny>> {
+        let params: Vec<Value> = self
+            .document
+            .borrow()
+            .command_params(id)
+            .iter()
+            .map(mishmesh_runtime::Param::to_json)
+            .collect();
+        json_to_py(py, &Value::Array(params))
+    }
+
+    /// The last operation, if it can still be adjusted: a dict with `id`, `label` and `args`;
+    /// None otherwise (ADR-0049).
+    fn last_operation(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let document = self.document.borrow();
+        let Some(last) = document.last_operation() else {
+            return Ok(None);
+        };
+        let value = serde_json::json!({"id": last.id, "label": last.label, "args": last.args});
+        json_to_py(py, &value).map(Some)
+    }
+
+    /// Adjust Last Operation: undoes the last operation and runs it again with these keyword
+    /// arguments over its own, as one undo step, e.g. `adjust_last(width=0.2)` after a bevel.
+    #[pyo3(signature = (**args))]
+    fn adjust_last(slf: &Bound<'_, Self>, args: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let args = match args {
+            Some(args) => py_to_json(args.as_any(), Handles::AsIds)?,
+            None => Value::Object(Map::new()),
+        };
+        let result = {
+            let document = slf.borrow();
+            let result = document
+                .document
+                .borrow_mut()
+                .adjust_last(&args)
+                .map_err(command_error);
+            document.document.borrow_mut().maintain();
+            result
+        };
+        notify(slf);
+        result
+    }
+
     /// Undoes the last step; returns whether there was one.
     fn undo(slf: &Bound<'_, Self>) -> bool {
         let done = {

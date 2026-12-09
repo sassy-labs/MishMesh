@@ -139,6 +139,11 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
     where it is in the world; Save Image… writes an image's own bytes; Save Data… writes an
     accessor as CSV or as glTF stores it.*
 17. **Validation panel**: the Khronos validator's report in the app, not only in tests.
+18. **Typed values**: set a tool's value by typing it, and adjust the last operation afterwards.
+    *2026-12-09 (ADR-0049, Proposed): typing while bevel, inset, extrude or loop cut runs sets
+    its value, with units and arithmetic, shown by the pointer; the Adjust Last Operation panel
+    (F9) re-runs the last bevel, shape, subdivide, decimate and the like with new values as one
+    undo step.*
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);

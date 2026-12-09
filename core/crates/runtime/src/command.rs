@@ -23,6 +23,110 @@ pub struct CommandInfo {
     pub shortcuts: &'static [&'static str],
 }
 
+/// One argument a frontend may ask for or let the user adjust after the command ran (ADR-0049):
+/// Bevel's width, Subdivide's levels. Commands list the arguments worth a field; others (the
+/// edge a loop cut starts from) are carried over unchanged when the command runs again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Param {
+    /// The argument's key.
+    pub name: &'static str,
+    pub label: &'static str,
+    pub kind: ParamKind,
+    /// The value when the arguments leave it out (for a vector, every component).
+    pub default: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// What a [`Param`] holds and how it's shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamKind {
+    /// A distance in the edited mesh's units (metres in glTF); fields accept units and arithmetic
+    /// (see [`crate::units`]).
+    Length,
+    /// A whole number.
+    Count,
+    /// A share from 0 to 1, shown as a percentage.
+    Factor,
+    /// Three lengths, `[x, y, z]`.
+    Vector,
+}
+
+impl ParamKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Length => "length",
+            Self::Count => "count",
+            Self::Factor => "factor",
+            Self::Vector => "vector",
+        }
+    }
+}
+
+impl Param {
+    pub const fn length(name: &'static str, label: &'static str, default: f64) -> Self {
+        Self {
+            name,
+            label,
+            kind: ParamKind::Length,
+            default,
+            min: 0.0,
+            max: 1.0e6,
+        }
+    }
+
+    pub const fn count(
+        name: &'static str,
+        label: &'static str,
+        default: u32,
+        min: u32,
+        max: u32,
+    ) -> Self {
+        Self {
+            name,
+            label,
+            kind: ParamKind::Count,
+            default: default as f64,
+            min: min as f64,
+            max: max as f64,
+        }
+    }
+
+    pub const fn factor(name: &'static str, label: &'static str, default: f64) -> Self {
+        Self {
+            name,
+            label,
+            kind: ParamKind::Factor,
+            default,
+            min: 0.0,
+            max: 1.0,
+        }
+    }
+
+    pub const fn vector(name: &'static str, label: &'static str) -> Self {
+        Self {
+            name,
+            label,
+            kind: ParamKind::Vector,
+            default: 0.0,
+            min: -1.0e6,
+            max: 1.0e6,
+        }
+    }
+
+    /// The parameter as frontends read it: `{"name", "label", "kind", "default", "min", "max"}`.
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "name": self.name,
+            "label": self.label,
+            "kind": self.kind.name(),
+            "default": self.default,
+            "min": self.min,
+            "max": self.max,
+        })
+    }
+}
+
 /// A submenu with shortcuts of its own, which pop it up at the pointer (Blender's M for merge).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuInfo {
@@ -116,6 +220,12 @@ pub trait Command: Send + Sync + 'static {
     /// toolbars show it as a check mark or a pressed button.
     fn checked(&self, _context: &Context) -> Option<bool> {
         None
+    }
+
+    /// The arguments a frontend may offer fields for (ADR-0049); none by default. A command that
+    /// lists some can be adjusted after it ran ([`crate::Document::adjust_last`]).
+    fn params(&self) -> &'static [Param] {
+        &[]
     }
 
     fn run(
