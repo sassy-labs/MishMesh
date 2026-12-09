@@ -77,6 +77,7 @@ fn hint_name(hint: &Hint) -> Option<&'static str> {
         Hint::Color => Some("color"),
         Hint::Angle => Some("angle"),
         Hint::Index => Some("index"),
+        Hint::Optional => Some("optional"),
         Hint::Choices(_) => None,
     }
 }
@@ -296,10 +297,17 @@ fn fields(read: &impl Read, info: &TableInfo<'_>, row: RowRef) -> Vec<Value> {
             }
             None => {}
         }
+        // And the values fields within it can take (a projection's type), by path.
+        let mut choices = serde_json::Map::new();
         for (path, hint) in def.nested_hints() {
-            if let Some(name) = hint_name(&hint) {
+            if let Hint::Choices(names) = &hint {
+                choices.insert(path.to_owned(), json!(names.as_ref()));
+            } else if let Some(name) = hint_name(&hint) {
                 hints.insert(path.to_owned(), json!(name));
             }
+        }
+        if !choices.is_empty() {
+            field["choices"] = Value::Object(choices);
         }
         if !hints.is_empty() {
             field["hints"] = Value::Object(hints);

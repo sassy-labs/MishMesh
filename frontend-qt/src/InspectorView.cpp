@@ -157,11 +157,18 @@ QString shape(const QJsonValue& value)
 }
 
 // How the core says a value is shown (ADR-0020): "color" (linear, shown as an sRGB swatch),
-// "angle" (radians, shown in degrees) or "index" (a whole number from 0), by the value's path
+// "angle" (radians, shown in degrees), "index" (a whole number from 0) or "optional" (a number
+// that can be unset), by the value's path
 // within its field ("" for the field itself).
 QString hintAt(const QJsonObject& field, const QStringList& path)
 {
     return field[QStringLiteral("hints")].toObject()[path.join(QLatin1Char('.'))].toString();
+}
+
+// The values a field within a structured value can take (a projection's type), by its path.
+QJsonArray choicesAt(const QJsonObject& field, const QStringList& path)
+{
+    return field[QStringLiteral("choices")].toObject()[path.join(QLatin1Char('.'))].toArray();
 }
 
 double toSrgb(double linear)
@@ -529,37 +536,55 @@ QWidget* InspectorView::section(const QJsonObject& section)
         const QJsonObject field = value.toObject();
         const QString column = field[QStringLiteral("column")].toString();
         m_values[key(table, row, column)] = field[QStringLiteral("value")];
-        QWidget* widget = editor(section, field, {}, column, field[QStringLiteral("value")],
-                                 field[QStringLiteral("editable")].toBool(), body);
+        const QJsonValue fieldValue = field[QStringLiteral("value")];
+        const bool editable = field[QStringLiteral("editable")].toBool();
+        // A structured value (a camera's projection) lays its fields out with the others; a
+        // reference, bulk data or a texture slot is one field.
+        QList<std::pair<QString, QWidget*>> rows;
+        const QJsonObject structured = fieldValue.toObject();
+        if (fieldValue.isObject() && !structured.contains(QStringLiteral("$table"))
+            && !structured.contains(QStringLiteral("$data")) && !field[QStringLiteral("texture_slot")].toBool()) {
+            for (auto it = structured.begin(); it != structured.end(); ++it) {
+                if (it.key() == QLatin1String("extras") || it.key() == QLatin1String("extensions"))
+                    continue;
+                rows.append({words(it.key()),
+                             editor(section, field, {it.key()}, it.key(), it.value(), editable, body)});
+            }
+        } else {
+            rows.append({field[QStringLiteral("label")].toString(),
+                         editor(section, field, {}, column, fieldValue, editable, body)});
+        }
         // Animated by the active animation: outlined, as Blender colours its fields.
-        m_marked[key(table, row, column)] = widget;
-        inspectorstyle::markAnimation(widget, field[QStringLiteral("animation")].toString());
-        addField(fields, field[QStringLiteral("label")].toString(), widget);
-        // Animatable through an animation pointer: Insert Keyframe on its label's context menu.
-        if (const QJsonArray pointers = field[QStringLiteral("pointers")].toArray(); !pointers.isEmpty()) {
-            if (QWidget* label = fields->labelForField(widget)) {
-                label->setContextMenuPolicy(Qt::CustomContextMenu);
-                label->setToolTip(tr("Right-click to insert a keyframe"));
-                connect(label, &QWidget::customContextMenuRequested, this, [this, label, pointers](const QPoint& at) {
-                    QMenu menu(label);
-                    const auto add = [this](QMenu* into, const QString& text, const QJsonObject& pointer) {
-                        into->addAction(text, this, [this, pointer] {
-                            finishInteraction();
-                            m_controller.run(QStringLiteral("anim.add_track"),
-                                             {{"table", pointer[QStringLiteral("table")]},
-                                              {"row", QString::number(pointer[QStringLiteral("row")].toInteger())},
-                                              {"property", pointer[QStringLiteral("property")]}});
-                        });
-                    };
-                    if (pointers.size() == 1) {
-                        add(&menu, tr("Insert Keyframe"), pointers.first().toObject());
-                    } else {
-                        QMenu* sub = menu.addMenu(tr("Insert Keyframe"));
-                        for (const QJsonValue& pointer : pointers)
-                            add(sub, pointer[QStringLiteral("label")].toString(), pointer.toObject());
-                    }
-                    menu.exec(label->mapToGlobal(at));
-                });
+        m_marked[key(table, row, column)] = rows.first().second;
+        for (const auto& [text, widget] : rows) {
+            inspectorstyle::markAnimation(widget, field[QStringLiteral("animation")].toString());
+            addField(fields, text, widget);
+            // Animatable through an animation pointer: Insert Keyframe on its label's context menu.
+            if (const QJsonArray pointers = field[QStringLiteral("pointers")].toArray(); !pointers.isEmpty()) {
+                if (QWidget* label = fields->labelForField(widget)) {
+                    label->setContextMenuPolicy(Qt::CustomContextMenu);
+                    label->setToolTip(tr("Right-click to insert a keyframe"));
+                    connect(label, &QWidget::customContextMenuRequested, this, [this, label, pointers](const QPoint& at) {
+                        QMenu menu(label);
+                        const auto add = [this](QMenu* into, const QString& text, const QJsonObject& pointer) {
+                            into->addAction(text, this, [this, pointer] {
+                                finishInteraction();
+                                m_controller.run(QStringLiteral("anim.add_track"),
+                                                 {{"table", pointer[QStringLiteral("table")]},
+                                                  {"row", QString::number(pointer[QStringLiteral("row")].toInteger())},
+                                                  {"property", pointer[QStringLiteral("property")]}});
+                            });
+                        };
+                        if (pointers.size() == 1) {
+                            add(&menu, tr("Insert Keyframe"), pointers.first().toObject());
+                        } else {
+                            QMenu* sub = menu.addMenu(tr("Insert Keyframe"));
+                            for (const QJsonValue& pointer : pointers)
+                                add(sub, pointer[QStringLiteral("label")].toString(), pointer.toObject());
+                        }
+                        menu.exec(label->mapToGlobal(at));
+                    });
+                }
             }
         }
     }
@@ -725,7 +750,7 @@ QWidget* InspectorView::editor(const QJsonObject& section, const QJsonObject& fi
             // Raw JSON (extras, unknown extensions) isn't edited here.
             if (it.key() == QLatin1String("extras") || it.key() == QLatin1String("extensions"))
                 continue;
-            if (it.key() == QLatin1String("type")) {
+            if (it.key() == QLatin1String("type") && choicesAt(field, path + QStringList{it.key()}).isEmpty()) {
                 inspectorstyle::addField(form, tr("Type"), new QLabel(it.value().toString(), group));
                 continue;
             }
@@ -735,12 +760,14 @@ QWidget* InspectorView::editor(const QJsonObject& section, const QJsonObject& fi
         return group;
     }
     // An optional number: a checkbox to set or clear it, and its value.
-    if (field[QStringLiteral("optional")].toBool() && path.isEmpty()) {
+    if ((field[QStringLiteral("optional")].toBool() && path.isEmpty()) || hint == QLatin1String("optional")) {
         auto* widget = new QWidget(parent);
         auto* layout = new QHBoxLayout(widget);
         layout->setContentsMargins(0, 0, 0, 0);
         auto* set = new QCheckBox(widget);
-        set->setToolTip(tr("Unset means none"));
+        // A camera's far plane unset is infinitely far.
+        const bool far = name == QLatin1String("zfar");
+        set->setToolTip(far ? tr("Unset: an infinite far plane") : tr("Unset means none"));
         auto* box = spinBox(widget, hint == QLatin1String("angle"));
         layout->addWidget(set);
         layout->addWidget(box, 1);
@@ -753,12 +780,13 @@ QWidget* InspectorView::editor(const QJsonObject& section, const QJsonObject& fi
         };
         show(value);
         set->setEnabled(editable);
-        connect(set, &QCheckBox::toggled, this, [this, box, table, row, column](bool on) {
-            setValue(table, row, column, {}, on ? QJsonValue(box->value() > 0 ? box->value() : 1.0) : QJsonValue(), false);
+        connect(set, &QCheckBox::toggled, this, [this, box, table, row, column, path, far](bool on) {
+            setValue(table, row, column, path,
+                     on ? QJsonValue(box->value() > 0 ? box->value() : (far ? 100.0 : 1.0)) : QJsonValue(), false);
         });
-        connect(box, &QDoubleSpinBox::valueChanged, this, [this, set, table, row, column](double v) {
+        connect(box, &QDoubleSpinBox::valueChanged, this, [this, set, table, row, column, path](double v) {
             if (set->isChecked())
-                setValue(table, row, column, {}, v, true);
+                setValue(table, row, column, path, v, true);
         });
         connect(box, &QDoubleSpinBox::editingFinished, this, &InspectorView::finishInteraction);
         update(show);
@@ -902,10 +930,11 @@ QWidget* InspectorView::editor(const QJsonObject& section, const QJsonObject& fi
         });
         return widget;
     }
-    if (value.isString() && field.contains(QStringLiteral("options")) && path.isEmpty()) {
+    if (const QJsonArray options = path.isEmpty() ? field[QStringLiteral("options")].toArray() : choicesAt(field, path);
+        value.isString() && !options.isEmpty()) {
         auto* box = new QComboBox(parent);
         // Shown as words (`DataUri` as "Data URI"), set by the option's own name.
-        for (const QJsonValue& option : field[QStringLiteral("options")].toArray())
+        for (const QJsonValue& option : options)
             box->addItem(optionText(option.toString()), option.toString());
         box->setCurrentIndex(box->findData(value.toString()));
         box->setEnabled(editable);
@@ -1051,6 +1080,16 @@ QWidget* InspectorView::variants(const QJsonObject& section, int indent, QWidget
                              {{"variant", shown ? QJsonValue() : QJsonValue(id)}});
         });
         headerLayout->addWidget(show);
+        auto* remove = new QToolButton(header);
+        flat(remove);
+        remove->setIconSize(QSize(13, 13));
+        remove->setIcon(symbol(QStringLiteral("minus.circle")));
+        remove->setToolTip(tr("Remove this variant from the document, with every mesh's materials for it"));
+        connect(remove, &QToolButton::clicked, this, [this, id] {
+            finishInteraction();
+            m_controller.run(QStringLiteral("variant.remove"), {{"variant", id}});
+        });
+        headerLayout->addWidget(remove);
         layout->addWidget(header);
 
         auto* rows = new QWidget(body);

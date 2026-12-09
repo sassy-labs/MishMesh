@@ -553,6 +553,60 @@ fn nodes_are_given_new_cameras_and_lights() {
 }
 
 #[test]
+fn a_cameras_projection_offers_its_type_and_optional_numbers() {
+    let mut document = document();
+    let node = document.store().rows::<doc::Node>().next().unwrap();
+    document
+        .run(
+            "object.new",
+            &json!({"table": "Camera", "assign": {"table": "Node", "row": pack(node), "column": "camera"}}),
+        )
+        .unwrap();
+    let camera = document.store().rows::<doc::Camera>().next().unwrap();
+    let projection = |document: &Document| -> Value {
+        section(&inspect(document.store(), "Camera", pack(camera)), "Camera")["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["column"] == "projection")
+            .unwrap()
+            .clone()
+    };
+    let field = projection(&document);
+    assert_eq!(
+        field["choices"]["type"],
+        json!(["perspective", "orthographic"])
+    );
+    assert_eq!(field["hints"]["aspect_ratio"], "optional");
+    assert_eq!(field["hints"]["zfar"], "optional");
+    assert_eq!(field["hints"]["yfov"], "angle");
+
+    // Setting an aspect ratio, as its checkbox does: the value with that field filled in.
+    let mut value = field["value"].clone();
+    value["aspect_ratio"] = json!(1.5);
+    let set = |value: &Value| json!({"table": "Camera", "row": pack(camera).to_string(), "column": "projection", "value": value});
+    document.run("table.set", &set(&value)).unwrap();
+    assert_eq!(projection(&document)["value"]["aspect_ratio"], 1.5);
+
+    // Switching the type keeps what carries over and fills in the rest.
+    value["type"] = json!("orthographic");
+    value["znear"] = json!(0.5);
+    document.run("table.set", &set(&value)).unwrap();
+    assert_eq!(
+        *document
+            .store()
+            .get(doc::Camera::PROJECTION, camera)
+            .unwrap(),
+        doc::Projection::Orthographic {
+            xmag: 1.0,
+            ymag: 1.0,
+            zfar: 100.0,
+            znear: 0.5
+        }
+    );
+}
+
+#[test]
 fn components_are_removed_from_a_node() {
     let mut document = document();
     let a = document.store().rows::<doc::Node>().next().unwrap();
@@ -834,6 +888,38 @@ fn a_mesh_maps_its_primitives_to_materials_per_variant() {
             )
             .is_err()
     );
+
+    // Removing the variant takes its mappings with it, and stops showing it.
+    document
+        .run("variant.map", &map(json!(pack(red).to_string())))
+        .unwrap();
+    document
+        .run(
+            "variant.show",
+            &json!({"variant": pack(variant).to_string()}),
+        )
+        .unwrap();
+    document
+        .run(
+            "variant.remove",
+            &json!({"variant": pack(variant).to_string()}),
+        )
+        .unwrap();
+    assert!(!document.store().contains(variant));
+    assert_eq!(document.store().rows::<doc::VariantMapping>().count(), 0);
+    assert_eq!(
+        mishmesh_runtime::variants::shown_variant(document.store()),
+        None
+    );
+    assert!(
+        variants(&document)["variants"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    document.undo();
+    assert!(document.store().contains(variant));
+    assert_eq!(document.store().rows::<doc::VariantMapping>().count(), 1);
 }
 
 #[test]

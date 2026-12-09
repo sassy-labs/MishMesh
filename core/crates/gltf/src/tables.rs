@@ -98,12 +98,14 @@ pub(crate) fn export(read: &impl Read, core: &CoreIndices) -> Option<Value> {
     Some(json!({ "tables": saved }))
 }
 
-/// A column's hint as saved: `"color"`, `"angle"`, `"index"` or `{"choices": [...]}`.
+/// A column's hint as saved: `"color"`, `"angle"`, `"index"`, `"optional"` or
+/// `{"choices": [...]}`.
 fn hint_json(hint: &Hint) -> Value {
     match hint {
         Hint::Color => "color".into(),
         Hint::Angle => "angle".into(),
         Hint::Index => "index".into(),
+        Hint::Optional => "optional".into(),
         Hint::Choices(choices) => json!({ "choices": choices.as_ref() }),
     }
 }
@@ -114,6 +116,7 @@ fn hint_from_json(value: &Value) -> Option<Hint> {
             "color" => Hint::Color,
             "angle" => Hint::Angle,
             "index" => Hint::Index,
+            "optional" => Hint::Optional,
             _ => return None,
         },
         Value::Object(object) => Hint::Choices(

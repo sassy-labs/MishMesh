@@ -104,6 +104,9 @@ pub enum Hint {
     Angle,
     /// A whole number counting from 0, such as a UV set.
     Index,
+    /// A number that can be unset, where unset means something (a camera's aspect ratio, from
+    /// the viewport, or its far plane, infinitely far).
+    Optional,
     /// One of these strings, such as an enum's variants.
     Choices(Arc<[String]>),
 }

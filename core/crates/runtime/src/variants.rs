@@ -4,7 +4,7 @@
 //! The shown variant is viewing state, like the playback time: switching isn't undoable, doesn't
 //! modify the file and isn't saved, and files open showing their default materials. Mapping a
 //! primitive to a material in a variant (`variant.map`) is an edit, listed per mesh in the
-//! inspector's Material Variants section ([`section`]).
+//! inspector's Material Variants section ([`section`]), where `variant.remove` deletes one.
 
 use mishmesh_document::{Material, MaterialVariant, Mesh, Primitive, VariantMapping};
 use mishmesh_store::{Handle, Read, Table, Transaction};
@@ -36,6 +36,48 @@ pub fn shown_variant(read: &impl Read) -> Option<Handle<MaterialVariant>> {
 pub(crate) fn register(registry: &mut Registry) {
     registry.register(ShowVariant);
     registry.register(MapVariant);
+    registry.register(RemoveVariant);
+}
+
+/// Removes a material variant and every primitive's mapping to it: `{"variant": <packed id>}`.
+/// If the viewports showed it, they show the default materials again.
+struct RemoveVariant;
+
+impl Command for RemoveVariant {
+    fn info(&self) -> CommandInfo {
+        CommandInfo {
+            id: "variant.remove",
+            label: "Remove Material Variant",
+            menu: None,
+            shortcuts: &[],
+        }
+    }
+
+    fn run(
+        &self,
+        tx: &mut Transaction<'_>,
+        _context: &Context,
+        args: &Value,
+    ) -> Result<(), CommandError> {
+        let variant: Handle<MaterialVariant> = handle_arg(args, "variant")?;
+        if !tx.contains(variant) {
+            return Err(CommandError::Stale("that variant no longer exists".into()));
+        }
+        if tx.has_table::<VariantMapping>() {
+            let mappings: Vec<_> = tx.rows_by(VariantMapping::VARIANT, variant).collect();
+            for row in mappings {
+                tx.delete(row)?;
+            }
+        }
+        if tx.has_table::<ShownVariant>() {
+            let shown: Vec<_> = tx.rows_by(ShownVariant::VARIANT, variant).collect();
+            for row in shown {
+                tx.set(ShownVariant::VARIANT, row, None)?;
+            }
+        }
+        tx.delete(variant)?;
+        Ok(())
+    }
 }
 
 /// The inspector's Material Variants section for `mesh`: every variant of the document, each

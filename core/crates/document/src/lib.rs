@@ -626,6 +626,14 @@ fn field<T: Reflect + Default>(map: &Dynamic, name: &str) -> Result<T, ReflectEr
     map.get(name).map_or(Ok(T::default()), T::from_dynamic)
 }
 
+/// A number in a map, or `default` where it's missing or unset.
+fn number_or(map: &Dynamic, name: &str, default: f32) -> Result<f32, ReflectError> {
+    match map.get(name) {
+        None | Some(Dynamic::None) => Ok(default),
+        Some(value) => f32::from_dynamic(value),
+    }
+}
+
 impl Reflect for TextureRef {
     fn reflect(&self) -> Dynamic {
         Dynamic::map([
@@ -722,23 +730,31 @@ impl Reflect for Projection {
             .get("type")
             .ok_or_else(|| ReflectError::expected("a projection with a type", value))?;
         match String::from_dynamic(kind)?.as_str() {
+            // Fields the other type has are dropped, and missing ones get a usable default, so
+            // switching a camera's type keeps what carries over (its near and far planes).
             "perspective" => Ok(Self::Perspective {
                 aspect_ratio: field(value, "aspect_ratio")?,
-                yfov: field(value, "yfov")?,
+                yfov: number_or(value, "yfov", 0.8)?,
                 zfar: field(value, "zfar")?,
-                znear: field(value, "znear")?,
+                znear: number_or(value, "znear", 0.01)?,
             }),
             "orthographic" => Ok(Self::Orthographic {
-                xmag: field(value, "xmag")?,
-                ymag: field(value, "ymag")?,
-                zfar: field(value, "zfar")?,
-                znear: field(value, "znear")?,
+                xmag: number_or(value, "xmag", 1.0)?,
+                ymag: number_or(value, "ymag", 1.0)?,
+                // Orthographic cameras need a far plane.
+                zfar: number_or(value, "zfar", 100.0)?,
+                znear: number_or(value, "znear", 0.01)?,
             }),
             other => Err(ReflectError::Invalid(format!("no projection type {other}"))),
         }
     }
 
     fn hints() -> Vec<(&'static str, Hint)> {
-        vec![("yfov", Hint::Angle)]
+        vec![
+            ("type", Hint::choices(&["perspective", "orthographic"])),
+            ("yfov", Hint::Angle),
+            ("aspect_ratio", Hint::Optional),
+            ("zfar", Hint::Optional),
+        ]
     }
 }

@@ -8,7 +8,7 @@
 //!   with it, so a fitted shape goes on a child node ("… Collider") placed to fit, which the gizmo
 //!   moves and edit mode's handles resize; colliders on child nodes belong to the parent's rigid
 //!   body. A hull is a new mesh of
-//!   at most `max_points` points (32 by default) on a hidden child node, the collider using it as
+//!   at most `max_points` points (64 by default) on a hidden child node, the collider using it as
 //!   a convex hull, which edit mode can reshape; "mesh" collides with the node's own triangles.
 //!
 //! Fitting works in the mesh's own space, on its rest positions.
@@ -24,12 +24,46 @@ use mishmesh_mesh::primitive::{ComponentType, ElementKind, Encoding};
 use mishmesh_store::{Handle, Read, Transaction};
 use serde_json::Value;
 
-use crate::command::{Command, CommandError, CommandInfo, Context, Registry};
+use crate::command::{Command, CommandError, CommandInfo, Context, Param, Registry};
 
 pub(crate) fn register(registry: &mut Registry) {
     for kind in ["box", "sphere", "capsule", "cylinder", "hull", "mesh"] {
         registry.register(FitCollider(kind));
     }
+}
+
+/// Corners to start a reduced hull from: the furthest apart along X, Y and Z, and the one
+/// furthest from all those, without repeats.
+fn extremes(corners: &[Vec3]) -> Vec<usize> {
+    let mut chosen = Vec::new();
+    let add = |i: usize, chosen: &mut Vec<usize>| {
+        if !chosen.contains(&i) {
+            chosen.push(i);
+        }
+    };
+    for axis in 0..3 {
+        let along = |i: &usize| corners[*i][axis];
+        let indices = 0..corners.len();
+        if let Some(low) = indices.clone().min_by(|a, b| along(a).total_cmp(&along(b))) {
+            add(low, &mut chosen);
+        }
+        if let Some(high) = indices.max_by(|a, b| along(a).total_cmp(&along(b))) {
+            add(high, &mut chosen);
+        }
+    }
+    // A flat start (all extremes in a plane) can't be hulled: add the corner furthest from it.
+    if let Some(far) = (0..corners.len()).max_by(|&a, &b| {
+        let distance = |i: usize| {
+            chosen
+                .iter()
+                .map(|&c| corners[i].distance_squared(corners[c]))
+                .fold(f32::MAX, f32::min)
+        };
+        distance(a).total_cmp(&distance(b))
+    }) {
+        add(far, &mut chosen);
+    }
+    chosen
 }
 
 /// A mesh's rest positions, in its own space.
@@ -278,33 +312,58 @@ pub fn fit(points: &[Vec3], kind: ShapeKind) -> Option<Fit> {
 
 /// The convex hull of `points` with at most `max_points` corners, as a polygon form of
 /// triangles, every edge sharp. `None` for fewer than four points not all in a plane.
+///
+/// With more corners than that, it keeps the ones that matter most: starting from the
+/// extremes, it adds the corner furthest outside the hull so far until it has `max_points`.
 pub fn hull(points: &[Vec3], max_points: usize) -> Option<PolygonMesh> {
     use rapier3d::parry::math::Vector3;
     let convert = |p: &Vec3| Vector3::new(p.x, p.y, p.z);
     let input: Vec<Vector3> = points.iter().map(convert).collect();
     let (mut vertices, mut triangles) =
         rapier3d::parry::transformation::try_convex_hull(&input).ok()?;
-    if vertices.len() > max_points.max(4) {
-        // Keep the corners spread furthest apart, then hull those.
+    let budget = max_points.max(4);
+    if vertices.len() > budget {
+        // Too many corners: grow a hull from the extremes, each time adding the corner that sticks
+        // out of it furthest, so what's left out sticks out least.
         let corners: Vec<Vec3> = vertices.iter().map(|v| Vec3::new(v.x, v.y, v.z)).collect();
-        let mut chosen: Vec<usize> = vec![0];
-        let mut nearest: Vec<f32> = corners
-            .iter()
-            .map(|c| c.distance_squared(corners[0]))
-            .collect();
-        while chosen.len() < max_points.max(4) {
-            let (next, _) = nearest
+        let mut chosen = extremes(&corners);
+        let outside = |chosen: &[usize]| -> Option<(Vec<Vector3>, Vec<[u32; 3]>, usize)> {
+            let subset: Vec<Vector3> = chosen.iter().map(|&i| vertices[i]).collect();
+            let (hull_points, hull_triangles) =
+                rapier3d::parry::transformation::try_convex_hull(&subset).ok()?;
+            let planes: Vec<(Vec3, f32)> = hull_triangles
+                .iter()
+                .filter_map(|&[a, b, c]| {
+                    let [a, b, c] = [a, b, c].map(|i| {
+                        let p = hull_points[i as usize];
+                        Vec3::new(p.x, p.y, p.z)
+                    });
+                    let normal = (b - a).cross(c - a).try_normalize()?;
+                    Some((normal, normal.dot(a)))
+                })
+                .collect();
+            let (furthest, _) = corners
                 .iter()
                 .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1))
-                .expect("not empty");
-            chosen.push(next);
-            for (i, c) in corners.iter().enumerate() {
-                nearest[i] = nearest[i].min(c.distance_squared(corners[next]));
+                .filter(|(i, _)| !chosen.contains(i))
+                .map(|(i, c)| {
+                    let out = planes
+                        .iter()
+                        .map(|&(n, d)| n.dot(*c) - d)
+                        .fold(f32::MIN, f32::max);
+                    (i, out)
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))?;
+            Some((hull_points, hull_triangles, furthest))
+        };
+        loop {
+            let (hull_points, hull_triangles, furthest) = outside(&chosen)?;
+            if chosen.len() >= budget {
+                (vertices, triangles) = (hull_points, hull_triangles);
+                break;
             }
+            chosen.push(furthest);
         }
-        let subset: Vec<Vector3> = chosen.iter().map(|&i| vertices[i]).collect();
-        (vertices, triangles) = rapier3d::parry::transformation::try_convex_hull(&subset).ok()?;
     }
     if triangles.len() < 4 {
         return None;
@@ -383,6 +442,15 @@ impl Command for FitCollider {
         }
     }
 
+    // The hull's corner limit, to raise afterwards (Adjust Last Operation) where it's too coarse.
+    fn params(&self) -> &'static [Param] {
+        if self.0 == "hull" {
+            const { &[Param::count("max_points", "Max points", 64, 4, 255)] }
+        } else {
+            &[]
+        }
+    }
+
     fn poll(&self, context: &Context) -> bool {
         context.active_mesh.is_some()
     }
@@ -397,7 +465,7 @@ impl Command for FitCollider {
         let max_points = args
             .get("max_points")
             .and_then(Value::as_u64)
-            .map_or(32, |n| n.clamp(4, 255) as usize);
+            .map_or(64, |n| n.clamp(4, 255) as usize);
         let nodes: Vec<Handle<Node>> = context
             .selection
             .iter()
@@ -578,7 +646,7 @@ mod tests {
         assert!((read.get(Shape::RADIUS, shape).unwrap() - 1.0).abs() < 1e-3);
         assert!(crate::edit::has_values(read, holder));
 
-        // A hull replaces it, on a hidden child, with at most 32 points.
+        // A hull replaces it, on a hidden child, with at most 64 points.
         document.run("physics.fit_hull", &json!({})).unwrap();
         let read = document.store();
         assert!(read.rows_by(Collider::NODE, node).next().is_none());
@@ -587,7 +655,7 @@ mod tests {
         assert!(*read.get(Collider::CONVEX_HULL, collider).unwrap());
         let hull_mesh = read.get(Node::MESH, child).unwrap().unwrap();
         let form = crate::edit::editable(read, hull_mesh).unwrap();
-        assert!(form.form.point_count() <= 32 && form.form.point_count() >= 4);
+        assert!(form.form.point_count() <= 64 && form.form.point_count() >= 4);
         form.form.validate().unwrap();
 
         // A capsule replaces the hull, whose child and mesh go.
@@ -596,5 +664,60 @@ mod tests {
         let read = document.store();
         assert_eq!(read.rows_by(Node::PARENT, node).count(), 1);
         assert_eq!(read.rows::<Mesh>().count(), meshes - 1);
+    }
+
+    #[test]
+    fn a_reduced_hull_leaves_out_as_little_as_it_can() {
+        // A flattened ellipsoid of 400 points, every one a corner of its hull.
+        let points: Vec<Vec3> = (0..400)
+            .map(|i| {
+                let t = (i as f32 + 0.5) / 400.0;
+                let polar = (1.0 - 2.0 * t).acos();
+                let around = i as f32 * std::f32::consts::PI * (3.0 - 5f32.sqrt());
+                Vec3::new(
+                    4.0 * polar.sin() * around.cos(),
+                    polar.sin() * around.sin(),
+                    0.5 * polar.cos(),
+                )
+            })
+            .collect();
+        let furthest_out = |form: &PolygonMesh| {
+            let corners: Vec<Vec3> = form
+                .points()
+                .map(|p| Vec3::from(form.position(p)))
+                .collect();
+            let planes: Vec<(Vec3, f32)> = form
+                .faces()
+                .map(|f| {
+                    let ring: Vec<Vec3> = form
+                        .face_points(f)
+                        .map(|p| Vec3::from(form.position(p)))
+                        .collect();
+                    let normal = (ring[1] - ring[0]).cross(ring[2] - ring[0]).normalize();
+                    (normal, normal.dot(ring[0]))
+                })
+                .collect();
+            assert!(corners.len() <= 32);
+            points
+                .iter()
+                .map(|p| {
+                    planes
+                        .iter()
+                        .map(|&(n, d)| n.dot(*p) - d)
+                        .fold(f32::MIN, f32::max)
+                })
+                .fold(0.0, f32::max)
+        };
+        let reduced = hull(&points, 32).unwrap();
+        // Spreading 32 corners evenly apart left points up to 0.27 out of this 8 × 2 × 1 shape;
+        // adding the furthest out each time leaves them about 0.11 out.
+        assert!(furthest_out(&reduced) < 0.15, "{}", furthest_out(&reduced));
+
+        // Under the limit, every point is in.
+        let cube: Vec<Vec3> = (0..8)
+            .map(|i| Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2 & 1) as f32))
+            .chain((0..50).map(|i| Vec3::splat(0.2 + i as f32 * 0.01)))
+            .collect();
+        assert_eq!(hull(&cube, 32).unwrap().point_count(), 8);
     }
 }
