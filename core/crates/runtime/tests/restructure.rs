@@ -391,3 +391,71 @@ fn replacing_a_material_replaces_it_everywhere() {
         .collect();
     assert_eq!(used.len(), 1);
 }
+
+#[test]
+fn separating_the_selection_in_edit_mode_gives_it_a_node() {
+    use mishmesh_mesh::polygon::{SelectDomain, SelectOp};
+    let mut document = Document::new();
+    document.run("mesh.add_cube", &json!({})).unwrap();
+    let cube = document.selection()[0];
+    move_node(&mut document, cube, [2.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+    let before = world_points(&document);
+    document.run("mesh.edit", &json!({})).unwrap();
+    document.run("mesh.select_faces", &json!({})).unwrap();
+    let form = |document: &Document, node| {
+        let doc::Polygons(form) = document
+            .store()
+            .get(doc::Mesh::POLYGONS, mesh_of(document, node))
+            .unwrap()
+            .clone()
+            .unwrap();
+        form
+    };
+    // The top face.
+    let top = {
+        let f = &form(&document, cube).form;
+        f.faces()
+            .find(|&face| f.face_points(face).all(|p| f.position(p)[1] > 0.0))
+            .unwrap()
+    };
+    document.select_elements(&[top], SelectOp::Replace);
+    let nodes = document.store().rows::<doc::Node>().count();
+    document.run("mesh.separate", &json!({})).unwrap();
+    assert_eq!(document.undo_label(), Some("Separate Selection"));
+
+    // A new node with the face, where the cube is; the cube keeps the rest, still edited.
+    assert_eq!(document.store().rows::<doc::Node>().count(), nodes + 1);
+    let part = document
+        .store()
+        .rows::<doc::Node>()
+        .find(|&n| n != cube && document.store().get(doc::Node::MESH, n).unwrap().is_some())
+        .unwrap();
+    assert_ne!(
+        document.store().get(doc::Node::NAME, part).unwrap(),
+        document.store().get(doc::Node::NAME, cube).unwrap()
+    );
+    assert_eq!(
+        document.store().get(doc::Node::TRANSLATION, part).unwrap(),
+        &[2.0, 0.0, 0.0]
+    );
+    let separated = form(&document, part);
+    assert_eq!(separated.form.faces().count(), 1);
+    assert_eq!(separated.form.points().count(), 4);
+    assert_eq!(separated.slots.len(), 1);
+    assert!(!separated.form.has_selected(SelectDomain::Point));
+    assert_eq!(form(&document, cube).form.faces().count(), 5);
+    assert_eq!(document.edit_mode().unwrap().node, cube);
+    // Nothing moved in the world.
+    assert_same_points(&world_points(&document), &before);
+
+    // Undone in one step.
+    document.undo();
+    assert_eq!(document.store().rows::<doc::Node>().count(), nodes);
+    assert_eq!(form(&document, cube).form.faces().count(), 6);
+
+    // The whole mesh, or nothing, can't be separated.
+    document.run("mesh.select_all", &json!({})).unwrap();
+    assert!(document.run("mesh.separate", &json!({})).is_err());
+    document.run("mesh.select_none", &json!({})).unwrap();
+    assert!(document.run("mesh.separate", &json!({})).is_err());
+}

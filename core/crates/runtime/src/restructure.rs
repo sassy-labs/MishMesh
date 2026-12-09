@@ -13,6 +13,10 @@
 //!   weights and animation channels.
 //! - `material.replace` (`{"from", "to"}`): every primitive, material slot and variant mapping
 //!   using `from` uses `to`.
+//!
+//! In edit mode, `mesh.separate` (P, ADR-0052) moves the selected faces out of the edited mesh
+//! into a mesh of their own, on a new node right after the edited one with its transform, skin
+//! and animation channels. Editing carries on in what's left.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -42,6 +46,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.register(Join);
     registry.register(JoinPrimitives);
     registry.register(Separate);
+    registry.register(SeparateSelection);
     registry.register(ReplaceMaterial);
 }
 
@@ -1090,6 +1095,164 @@ impl Command for Separate {
         selection::replace(tx, &selected);
         Ok(())
     }
+}
+
+/// Moves edit mode's selected faces into a mesh and node of their own.
+struct SeparateSelection;
+
+impl Command for SeparateSelection {
+    fn info(&self) -> CommandInfo {
+        CommandInfo {
+            id: "mesh.separate",
+            label: "Separate Selection",
+            menu: Some("Mesh"),
+            // Blender's P; Separate Primitives has it in object mode.
+            shortcuts: &["P"],
+        }
+    }
+
+    fn poll(&self, context: &Context) -> bool {
+        context.edit.is_some()
+    }
+
+    fn run(
+        &self,
+        tx: &mut Transaction<'_>,
+        context: &Context,
+        _: &Value,
+    ) -> Result<(), CommandError> {
+        let edit = context.edit.ok_or(CommandError::Disabled(self.info().id))?;
+        let Some(Polygons(editable)) = tx.get(Mesh::POLYGONS, edit.mesh)?.clone() else {
+            return Err(invalid("the edited mesh has no polygon form"));
+        };
+        let form = &editable.form;
+        let (taken, kept): (Vec<u32>, Vec<u32>) = form
+            .faces()
+            .partition(|&f| form.is_selected(SelectDomain::Face, f));
+        if taken.is_empty() {
+            return Err(invalid("select faces to separate"));
+        }
+        if kept.is_empty() {
+            return Err(invalid(
+                "that's the whole mesh: select only the faces to separate",
+            ));
+        }
+
+        // The part: the selected faces, with only the material slots they use.
+        let mut part = form.clone();
+        part.select(SelectDomain::Face, &kept, SelectOp::Replace);
+        let rim = part.delete_selected(SelectDomain::Face).unwrap_or_default();
+        part.recompute_normals(&rim);
+        let mut used: Vec<u32> = part.faces().map(|f| part.face_slot(f)).collect();
+        used.sort_unstable();
+        used.dedup();
+        let faces: Vec<u32> = part.faces().collect();
+        for face in faces {
+            let slot = part.face_slot(face);
+            part.set_face_slot(face, used.binary_search(&slot).expect("used") as u32);
+        }
+        part.select_all(false);
+        let slots = used
+            .iter()
+            .map(|&slot| editable.slots[slot as usize].clone())
+            .collect();
+
+        // Its mesh: a copy of the edited one's row (weights, extras), with the part's form.
+        let mesh_table = tx
+            .schema()
+            .find(|t| t.name == "Mesh")
+            .map(|t| t.id)
+            .expect("a document table");
+        let new_mesh = Handle::<Mesh>::from_row(tx.copy_row(mesh_table, edit.mesh.row())?);
+        if let Some(name) = tx.get(Mesh::NAME, edit.mesh)?.clone() {
+            let name = numbered(&name, &names(tx, Mesh::NAME));
+            tx.set(Mesh::NAME, new_mesh, Some(name))?;
+        }
+        tx.set(
+            Mesh::POLYGONS,
+            new_mesh,
+            Some(Polygons(Arc::new(EditableMesh { form: part, slots }))),
+        )?;
+        derive_mesh(tx, new_mesh)?;
+
+        // Its node, right after the edited one, moving and morphing as it does.
+        sibling(tx, edit.node, new_mesh)?;
+
+        // What's left keeps being edited.
+        crate::edit::modify(tx, edit.mesh, |editable| {
+            editable
+                .form
+                .select(SelectDomain::Face, &taken, SelectOp::Replace);
+            let rim = editable
+                .form
+                .delete_selected(SelectDomain::Face)
+                .unwrap_or_default();
+            (
+                (),
+                crate::edit::Edited {
+                    moved: rim,
+                    geometry: true,
+                },
+            )
+        })?;
+        Ok(())
+    }
+}
+
+/// A copy of `node` showing `mesh`, right after it among its siblings and scene roots, with its
+/// transform, skin and copies of its animation channels; no children.
+fn sibling(
+    tx: &mut Transaction<'_>,
+    node: Handle<Node>,
+    mesh: Handle<Mesh>,
+) -> Result<Handle<Node>, CommandError> {
+    let mut row = tx.get_row(node)?;
+    row.mesh = Some(mesh);
+    row.name = row
+        .name
+        .as_ref()
+        .map(|name| numbered(name, &names(tx, Node::NAME)));
+    row.extras = None;
+    row.extensions = None;
+    if let Some(parent) = row.parent {
+        let keys: Vec<OrderKey> = tx
+            .rows_by_ordered(Node::PARENT, parent, Node::ORDER)
+            .into_iter()
+            .map(|n| tx.get(Node::ORDER, n).cloned())
+            .collect::<Result<_, _>>()?;
+        let next = keys.iter().find(|k| **k > row.order);
+        row.order = OrderKey::between(Some(&row.order), next);
+    }
+    let new_node = tx.insert_row(row);
+    let roots: Vec<Handle<SceneRoot>> = tx.rows_by(SceneRoot::NODE, node).collect();
+    for root in roots {
+        let Some(scene) = *tx.get(SceneRoot::SCENE, root)? else {
+            continue;
+        };
+        let after = tx.get(SceneRoot::ORDER, root)?.clone();
+        let keys: Vec<OrderKey> = tx
+            .rows_by_ordered(SceneRoot::SCENE, scene, SceneRoot::ORDER)
+            .into_iter()
+            .map(|r| tx.get(SceneRoot::ORDER, r).cloned())
+            .collect::<Result<_, _>>()?;
+        let next = keys.iter().find(|k| **k > after);
+        tx.insert_row(SceneRoot {
+            scene: Some(scene),
+            node: Some(new_node),
+            order: OrderKey::between(Some(&after), next),
+        });
+    }
+    if tx.has_table::<AnimationChannel>() {
+        let channels: Vec<Handle<AnimationChannel>> =
+            tx.rows_by(AnimationChannel::TARGET_NODE, node).collect();
+        for channel in channels {
+            let mut copy = tx.get_row(channel)?;
+            copy.target_node = Some(new_node);
+            copy.order = tx.get(AnimationChannel::ORDER, channel)?.after();
+            tx.insert_row(copy);
+        }
+    }
+    Ok(new_node)
 }
 
 /// Uses one material in place of another everywhere: `{"from": handle, "to": handle}`.
