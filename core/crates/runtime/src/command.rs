@@ -50,6 +50,10 @@ pub enum ParamKind {
     Factor,
     /// Three lengths, `[x, y, z]`.
     Vector,
+    /// An angle in degrees.
+    Angle,
+    /// Three plain numbers, `[x, y, z]`: scale factors.
+    Scale,
 }
 
 impl ParamKind {
@@ -59,6 +63,8 @@ impl ParamKind {
             Self::Count => "count",
             Self::Factor => "factor",
             Self::Vector => "vector",
+            Self::Angle => "angle",
+            Self::Scale => "scale",
         }
     }
 }
@@ -109,6 +115,28 @@ impl Param {
             label,
             kind: ParamKind::Vector,
             default: 0.0,
+            min: -1.0e6,
+            max: 1.0e6,
+        }
+    }
+
+    pub const fn angle(name: &'static str, label: &'static str) -> Self {
+        Self {
+            name,
+            label,
+            kind: ParamKind::Angle,
+            default: 0.0,
+            min: -1.0e6,
+            max: 1.0e6,
+        }
+    }
+
+    pub const fn scale(name: &'static str, label: &'static str) -> Self {
+        Self {
+            name,
+            label,
+            kind: ParamKind::Scale,
+            default: 1.0,
             min: -1.0e6,
             max: 1.0e6,
         }

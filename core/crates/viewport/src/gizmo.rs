@@ -539,6 +539,66 @@ impl GizmoDrag {
         self.axes
     }
 
+    /// Whether the drag moves, rotates or scales.
+    pub fn mode(&self) -> GizmoMode {
+        self.mode
+    }
+
+    /// The change a typed amount makes (ADR-0050): a distance along the dragged axis, an angle
+    /// in degrees about the dragged ring's axis (counter-clockwise looking down it), or a scale
+    /// factor along the dragged axis, both axes of a plane, or all three. `None` for moving in a
+    /// plane or the screen, which one number can't say.
+    pub fn typed(&self, value: f32) -> Option<GizmoChange> {
+        match (self.mode, self.handle) {
+            (GizmoMode::Translate, GizmoHandle::Axis(axis)) => {
+                Some(GizmoChange::Translate(self.axes[axis] * value))
+            }
+            (GizmoMode::Translate, _) => None,
+            (GizmoMode::Rotate, _) => Some(GizmoChange::Rotate(Quat::from_axis_angle(
+                self.rotation.axis.normalize_or(Vec3::Z),
+                value.to_radians(),
+            ))),
+            (GizmoMode::Scale, GizmoHandle::Axis(axis)) => {
+                let mut factors = Vec3::ONE;
+                factors[axis] = value;
+                Some(GizmoChange::Scale(factors))
+            }
+            (GizmoMode::Scale, GizmoHandle::Plane(normal)) => {
+                let mut factors = Vec3::splat(value);
+                factors[normal] = 1.0;
+                Some(GizmoChange::Scale(factors))
+            }
+            (GizmoMode::Scale, GizmoHandle::Center) => Some(GizmoChange::Scale(Vec3::splat(value))),
+        }
+    }
+
+    /// How much `change` is, as [`GizmoDrag::typed`] reads a number: the distance along the
+    /// dragged axis (or moved in all), the signed angle in degrees, or the dragged scale factor.
+    pub fn amount(&self, change: GizmoChange) -> f32 {
+        match change {
+            GizmoChange::Translate(delta) => match self.handle {
+                GizmoHandle::Axis(axis) => delta.dot(self.axes[axis]),
+                _ => delta.length(),
+            },
+            GizmoChange::Rotate(rotation) => {
+                let (axis, angle) = rotation.to_axis_angle();
+                let sign = if axis.dot(self.rotation.axis) < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let degrees = angle.to_degrees() * sign;
+                // -180..180.
+                (degrees + 180.0).rem_euclid(360.0) - 180.0
+            }
+            GizmoChange::Scale(factors) => match self.handle {
+                GizmoHandle::Axis(axis) => factors[axis],
+                GizmoHandle::Plane(normal) => factors[(normal + 1) % 3],
+                GizmoHandle::Center => factors.x,
+            },
+        }
+    }
+
     /// `change` snapped to increments: moves along each gizmo axis to the grid step at the
     /// gizmo (a power of ten at least 16 pixels across), turns to 5°, scale factors to tenths;
     /// `fine` divides each step by ten.

@@ -5,7 +5,8 @@
 //! `'`) convert, a bare number is metres, and quantities written one after another add up, as in
 //! Blender. Factors come out from 0 to 1: a bare number is a percentage, as fields show them, and
 //! `%` may follow it. Counts round to the nearest whole number. `+ - * /` and brackets work
-//! everywhere; a comma is read as a decimal point.
+//! everywhere; a comma is read as a decimal point. Angles are degrees: `°` or `deg` may follow,
+//! and `rad` converts radians. Scale factors are plain numbers.
 
 use crate::command::ParamKind;
 
@@ -24,7 +25,7 @@ pub fn parse(text: &str, kind: ParamKind) -> Option<f64> {
     Some(match kind {
         ParamKind::Factor => value / 100.0,
         ParamKind::Count => value.round(),
-        ParamKind::Length | ParamKind::Vector => value,
+        ParamKind::Length | ParamKind::Vector | ParamKind::Angle | ParamKind::Scale => value,
     })
 }
 
@@ -42,6 +43,8 @@ pub fn format(value: f64, kind: ParamKind) -> String {
         ParamKind::Length | ParamKind::Vector => format!("{} m", trimmed(format!("{value:.5}"))),
         ParamKind::Factor => format!("{}%", trimmed(format!("{:.2}", value * 100.0))),
         ParamKind::Count => format!("{}", value.round()),
+        ParamKind::Angle => format!("{}°", trimmed(format!("{value:.3}"))),
+        ParamKind::Scale => trimmed(format!("{value:.4}")),
     }
 }
 
@@ -135,7 +138,7 @@ impl Parser {
             .iter()
             .rev()
             .find(|c| !c.is_whitespace())
-            .is_some_and(|c| c.is_alphabetic() || matches!(c, '"' | '\'' | '%'))
+            .is_some_and(|c| c.is_alphabetic() || matches!(c, '"' | '\'' | '%' | '°'))
     }
 
     fn number(&mut self) -> Option<f64> {
@@ -173,8 +176,9 @@ impl Parser {
     fn unit(&mut self) -> Option<f64> {
         self.skip_space();
         let start = self.at;
-        if let Some(&c @ ('"' | '\'' | '%')) = self.chars.get(self.at) {
+        if let Some(&c @ ('"' | '\'' | '%' | '°')) = self.chars.get(self.at) {
             let scale = match (c, self.kind) {
+                ('°', ParamKind::Angle) => 1.0,
                 ('%', ParamKind::Factor) => 1.0,
                 ('"', ParamKind::Length | ParamKind::Vector) => 0.0254,
                 ('\'', ParamKind::Length | ParamKind::Vector) => 0.3048,
@@ -200,6 +204,8 @@ impl Parser {
             (ParamKind::Length | ParamKind::Vector, "km") => 1000.0,
             (ParamKind::Length | ParamKind::Vector, "in") => 0.0254,
             (ParamKind::Length | ParamKind::Vector, "ft") => 0.3048,
+            (ParamKind::Angle, "deg") => 1.0,
+            (ParamKind::Angle, "rad") => 180.0 / std::f64::consts::PI,
             _ => {
                 // Not a unit: leave it for the caller to reject.
                 self.at = start;
@@ -249,6 +255,18 @@ mod tests {
         assert_eq!(parse("25%", ParamKind::Factor), Some(0.25));
         assert_eq!(parse("2.6", ParamKind::Count), Some(3.0));
         assert_eq!(parse("3*2", ParamKind::Count), Some(6.0));
+    }
+
+    #[test]
+    fn angles_and_scales_read_too() {
+        assert_eq!(parse("90", ParamKind::Angle), Some(90.0));
+        assert_eq!(parse("45°", ParamKind::Angle), Some(45.0));
+        assert_eq!(parse("90 deg", ParamKind::Angle), Some(90.0));
+        assert!((parse("3.14159265rad", ParamKind::Angle).unwrap() - 180.0).abs() < 1e-5);
+        assert_eq!(parse("-1.5", ParamKind::Scale), Some(-1.5));
+        assert_eq!(parse("2cm", ParamKind::Scale), None);
+        assert_eq!(format(90.0, ParamKind::Angle), "90°");
+        assert_eq!(format(1.25, ParamKind::Scale), "1.25");
     }
 
     #[test]

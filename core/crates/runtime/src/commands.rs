@@ -286,7 +286,7 @@ impl Command for RenameNode {
 
 /// Args: `{"node": <handle>, "translation"?: [x,y,z], "rotation"?: [x,y,z,w],
 /// "rotation_euler"?: [x°,y°,z°], "scale"?: [x,y,z]}`. Only the given parts change.
-struct SetTransform;
+pub(crate) struct SetTransform;
 
 impl Command for SetTransform {
     fn info(&self) -> CommandInfo {

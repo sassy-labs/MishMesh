@@ -22,6 +22,11 @@
 //! character, and with nothing typed the pointer has the value again. On confirming, the tool's
 //! result becomes the document's last operation, to adjust afterwards.
 //!
+//! The same goes for gizmo drags (ADR-0050): while the button is held, typing sets the distance
+//! along the dragged arrow, the angle about the dragged ring, or the scale factor of the dragged
+//! handle, and releasing the button keeps it. Moving in a plane or the screen can't be typed.
+//! The finished drag becomes a `transform.move`, `.rotate` or `.scale` to adjust.
+//!
 //! The knife (`mesh.knife`) and bisect (`mesh.bisect`) draw first and cut once. The knife's
 //! clicks add points to its path (snapping to points, then edges, Ctrl to an edge's middle, Shift
 //! to neither) and previews the cut on to the pointer; Return confirms, Esc or a right click
@@ -83,6 +88,8 @@ enum Gesture {
         to_parent: Mat3,
         /// The parent's world rotation, to turn world rotations into local ones.
         parent_rotation: Quat,
+        /// The change made so far, if any.
+        change: Option<GizmoChange>,
     },
     /// A gizmo drag in edit mode, transforming the selected points.
     Elements {
@@ -92,6 +99,8 @@ enum Gesture {
         to_mesh: Mat4,
         /// The selected points and their world positions when the drag started.
         start: Vec<(u32, Vec3)>,
+        /// The change made so far, if any.
+        change: Option<GizmoChange>,
     },
     /// The inset tool: the border is as wide as the pointer has come closer to `centre` than it
     /// started, in the mesh's units.
@@ -671,6 +680,102 @@ impl Controller {
         true
     }
 
+    /// Applies a gizmo drag's change since it started: the node's transform, or the selected
+    /// points. Returns whether a drag took it.
+    fn apply_gizmo_change(&mut self, document: &mut Document, change: GizmoChange) -> bool {
+        match &mut self.gesture {
+            Gesture::Gizmo {
+                node,
+                start,
+                to_parent,
+                parent_rotation,
+                change: made,
+                ..
+            } => {
+                *made = Some(change);
+                let node = pack(*node).to_string();
+                let args = match change {
+                    GizmoChange::Translate(delta) => {
+                        let translation = start.translation + *to_parent * delta;
+                        json!({"node": node, "translation": translation.to_array()})
+                    }
+                    GizmoChange::Rotate(world) => {
+                        // A world rotation R turns the node's world rotation P·q into R·P·q,
+                        // so its local rotation becomes P⁻¹·R·P·q.
+                        let rotation =
+                            (parent_rotation.inverse() * world * *parent_rotation * start.rotation)
+                                .normalize();
+                        json!({"node": node, "rotation": rotation.to_array()})
+                    }
+                    GizmoChange::Scale(factors) => {
+                        json!({"node": node, "scale": (start.scale * factors).to_array()})
+                    }
+                };
+                // A failure means the node vanished mid-drag; the next release ends the drag.
+                let _ = document.run("node.set_transform", &args);
+                true
+            }
+            Gesture::Elements {
+                drag,
+                origin,
+                to_mesh,
+                start,
+                change: made,
+            } => {
+                *made = Some(change);
+                let origin = *origin;
+                let axes = drag.axes();
+                let moved: Vec<(u32, [f32; 3])> = start
+                    .iter()
+                    .map(|&(point, at)| {
+                        let at = match change {
+                            GizmoChange::Translate(delta) => at + delta,
+                            GizmoChange::Rotate(rotation) => origin + rotation * (at - origin),
+                            // Along the gizmo's axes, which needn't be the world's.
+                            GizmoChange::Scale(factors) => {
+                                let offset = at - origin;
+                                origin
+                                    + axes
+                                        .iter()
+                                        .zip(factors.to_array())
+                                        .map(|(&axis, f)| axis * offset.dot(axis) * f)
+                                        .sum::<Vec3>()
+                            }
+                        };
+                        (point, to_mesh.transform_point3(at).to_array())
+                    })
+                    .collect();
+                document.move_points(&moved);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// What adjusting a finished gizmo drag runs (ADR-0050): `transform.move`, `.rotate` or
+    /// `.scale` with the change it made.
+    fn gizmo_operation(&self) -> Option<(&'static str, serde_json::Value)> {
+        use mishmesh_runtime::transform_by::{move_args, rotate_args, scale_args};
+        let (Gesture::Gizmo {
+            drag,
+            change: Some(change),
+            ..
+        }
+        | Gesture::Elements {
+            drag,
+            change: Some(change),
+            ..
+        }) = &self.gesture
+        else {
+            return None;
+        };
+        Some(match *change {
+            GizmoChange::Translate(delta) => ("transform.move", move_args(delta)),
+            GizmoChange::Rotate(rotation) => ("transform.rotate", rotate_args(rotation)),
+            GizmoChange::Scale(factors) => ("transform.scale", scale_args(factors, drag.axes())),
+        })
+    }
+
     /// Where the pointer is, in pixels.
     pub fn pointer_pixel(&self) -> Vec2 {
         self.last_pointer
@@ -694,6 +799,15 @@ impl Controller {
                 ("Distance", ParamKind::Length, f64::from(distance))
             }
             Gesture::LoopCut { cuts, .. } => ("Cuts", ParamKind::Count, f64::from(*cuts)),
+            Gesture::Gizmo { drag, change, .. } | Gesture::Elements { drag, change, .. } => {
+                let (label, kind, none) = match drag.mode() {
+                    GizmoMode::Translate => ("Move", ParamKind::Length, 0.0),
+                    GizmoMode::Rotate => ("Angle", ParamKind::Angle, 0.0),
+                    GizmoMode::Scale => ("Scale", ParamKind::Scale, 1.0),
+                };
+                let amount = change.map_or(none, |change| drag.amount(change));
+                (label, kind, f64::from(amount))
+            }
             _ => return None,
         };
         let valid = self
@@ -721,6 +835,12 @@ impl Controller {
         let Some(current) = self.tool_value() else {
             return false;
         };
+        // Moving in a plane or the screen takes more than one number.
+        if let Gesture::Gizmo { drag, .. } | Gesture::Elements { drag, .. } = &self.gesture
+            && drag.typed(1.0).is_none()
+        {
+            return false;
+        }
         // Extrude needs a direction for a typed distance.
         if let Gesture::Extrude {
             normal: None,
@@ -801,6 +921,12 @@ impl Controller {
             Gesture::LoopCut { cuts, .. } => {
                 let wanted = value.round().clamp(1.0, 100.0) as u32;
                 std::mem::replace(cuts, wanted) != wanted
+            }
+            Gesture::Gizmo { drag, .. } | Gesture::Elements { drag, .. } => {
+                let Some(change) = drag.typed(value as f32) else {
+                    return false;
+                };
+                self.apply_gizmo_change(document, change)
             }
             _ => false,
         }
@@ -1041,6 +1167,7 @@ impl Controller {
                 origin: gizmo.origin,
                 to_mesh: world.inverse(),
                 start,
+                change: None,
             });
         }
         let node = *document.selection().last()?;
@@ -1065,6 +1192,7 @@ impl Controller {
             parent_rotation: parent_world.map_or(Quat::IDENTITY, |m| {
                 m.to_scale_rotation_translation().1.normalize()
             }),
+            change: None,
         })
     }
 
@@ -1203,77 +1331,16 @@ impl Controller {
                 }
                 true
             }
-            Gesture::Gizmo {
-                drag,
-                node,
-                start,
-                to_parent,
-                parent_rotation,
-            } => {
+            // A typed amount holds; only its readout follows the pointer (ADR-0050).
+            Gesture::Gizmo { .. } | Gesture::Elements { .. } if self.typed.is_some() => true,
+            Gesture::Gizmo { drag, .. } | Gesture::Elements { drag, .. } => {
                 self.hot = Some(drag.handle);
                 let view = View::new(&self.camera, size);
                 let Some(change) = drag.update(&view, pointer) else {
                     return false;
                 };
                 let change = refine(drag, &view, change);
-                let node = pack(*node).to_string();
-                let args = match change {
-                    GizmoChange::Translate(delta) => {
-                        let translation = start.translation + *to_parent * delta;
-                        json!({"node": node, "translation": translation.to_array()})
-                    }
-                    GizmoChange::Rotate(world) => {
-                        // A world rotation R turns the node's world rotation P·q into R·P·q,
-                        // so its local rotation becomes P⁻¹·R·P·q.
-                        let rotation =
-                            (parent_rotation.inverse() * world * *parent_rotation * start.rotation)
-                                .normalize();
-                        json!({"node": node, "rotation": rotation.to_array()})
-                    }
-                    GizmoChange::Scale(factors) => {
-                        json!({"node": node, "scale": (start.scale * factors).to_array()})
-                    }
-                };
-                // A failure means the node vanished mid-drag; the next release ends the drag.
-                let _ = document.run("node.set_transform", &args);
-                true
-            }
-            Gesture::Elements {
-                drag,
-                origin,
-                to_mesh,
-                start,
-            } => {
-                self.hot = Some(drag.handle);
-                let view = View::new(&self.camera, size);
-                let Some(change) = drag.update(&view, pointer) else {
-                    return false;
-                };
-                let change = refine(drag, &view, change);
-                let origin = *origin;
-                let axes = drag.axes();
-                let moved: Vec<(u32, [f32; 3])> = start
-                    .iter()
-                    .map(|&(point, at)| {
-                        let at = match change {
-                            GizmoChange::Translate(delta) => at + delta,
-                            GizmoChange::Rotate(rotation) => origin + rotation * (at - origin),
-                            // Along the gizmo's axes, which needn't be the world's.
-                            GizmoChange::Scale(factors) => {
-                                let offset = at - origin;
-                                origin
-                                    + axes
-                                        .iter()
-                                        .zip(factors.to_array())
-                                        .map(|(&axis, f)| axis * offset.dot(axis) * f)
-                                        .sum::<Vec3>()
-                            }
-                        };
-                        (point, to_mesh.transform_point3(at).to_array())
-                    })
-                    .collect();
-                document.move_points(&moved);
-                true
+                self.apply_gizmo_change(document, change)
             }
             // The value is typed; only its readout follows the pointer.
             Gesture::Extrude { .. } | Gesture::Bevel { .. } | Gesture::Inset { .. }
@@ -1433,8 +1500,13 @@ impl Controller {
                 true
             }
             Gesture::Gizmo { .. } | Gesture::Elements { .. } if button == Button::Left => {
+                let operation = self.gizmo_operation();
                 self.gesture = Gesture::Idle;
+                self.typed = None;
                 document.end_interaction();
+                if let Some((id, args)) = operation {
+                    document.remember_operation(id, &args);
+                }
                 true
             }
             Gesture::Value { .. } if button == Button::Left => {
@@ -2222,6 +2294,62 @@ mod tests {
         // 2 world units under a 2× parent are 1 local unit.
         let translation = *document.store().get(Node::TRANSLATION, child).unwrap();
         assert!((translation[0] - 1.0).abs() < 1e-3, "{translation:?}");
+    }
+
+    #[test]
+    fn typed_amounts_set_a_gizmo_drag_and_it_can_be_adjusted() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        let handle = screen(&controller, gizmo.origin + Vec3::X * gizmo.size * 0.9);
+        assert!(controller.tool_value().is_none());
+        controller.pointer_down(&mut document, SIZE, handle, Button::Left, NONE);
+        let to = screen(
+            &controller,
+            gizmo.origin + Vec3::X * (gizmo.size * 0.9 + 0.5),
+        );
+        controller.pointer_move(&mut document, SIZE, to);
+        let shown = controller.tool_value().unwrap();
+        assert_eq!(shown.label, "Move");
+        assert!((shown.value - 0.5).abs() < 1e-3, "{shown:?}");
+        // Typing takes over from the pointer.
+        assert!(controller.type_value(&mut document, SIZE, "2", false));
+        controller.pointer_move(&mut document, SIZE, handle);
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        let translation = *document.store().get(Node::TRANSLATION, node).unwrap();
+        assert!((translation[0] - 2.0).abs() < 1e-4, "{translation:?}");
+        assert!(controller.tool_value().is_none());
+        assert_eq!(document.undo_label(), Some("Move"));
+
+        // It's the last operation, a move to adjust.
+        let last = document.last_operation().unwrap();
+        assert_eq!(last.id, "transform.move");
+        document
+            .adjust_last(&json!({"offset": [0.0, 3.0, 0.0]}))
+            .unwrap();
+        let translation = *document.store().get(Node::TRANSLATION, node).unwrap();
+        assert!(Vec3::from(translation).distance(Vec3::new(0.0, 3.0, 0.0)) < 1e-4);
+        document.undo();
+        assert_eq!(
+            *document.store().get(Node::TRANSLATION, node).unwrap(),
+            [0.0; 3]
+        );
+
+        // Rotation rings take degrees.
+        assert!(controller.set_mode(GizmoMode::Rotate));
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        let view = View::new(&controller.camera, SIZE);
+        let a = 10f32.to_radians();
+        let ring = view
+            .project(gizmo.origin + Vec3::new(a.cos(), a.sin(), 0.0) * gizmo.size * 0.8)
+            .unwrap();
+        controller.pointer_down(&mut document, SIZE, ring, Button::Left, NONE);
+        controller.type_value(&mut document, SIZE, "90", false);
+        assert_eq!(controller.tool_value().unwrap().value, 90.0);
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        let rotation = Quat::from_array(*document.store().get(Node::ROTATION, node).unwrap());
+        assert!((rotation.angle_between(Quat::IDENTITY).to_degrees() - 90.0).abs() < 1e-3);
+        assert_eq!(document.last_operation().unwrap().id, "transform.rotate");
     }
 
     #[test]

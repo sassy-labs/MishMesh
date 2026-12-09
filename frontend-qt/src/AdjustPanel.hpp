@@ -11,13 +11,15 @@ class QToolButton;
 class QVBoxLayout;
 
 // A number field that reads and shows values as the core does (ADR-0049): lengths with units and
-// arithmetic ("5cm", "0.1*2", "1m 20cm"), factors as percentages, counts whole.
+// arithmetic ("5cm", "0.1*2", "1m 20cm"), angles in degrees, factors as percentages, counts
+// whole.
 class ValueField final : public QDoubleSpinBox
 {
     Q_OBJECT
 
 public:
-    // `kind`: length, count, factor or vector (a vector's component, a length).
+    // `kind`: length, count, factor, angle, scale (one of its three factors) or vector (one of
+    // its three lengths).
     explicit ValueField(const QString& kind, QWidget* parent = nullptr);
 
     QString textFromValue(double value) const override;

@@ -36,6 +36,12 @@ ValueField::ValueField(const QString& kind, QWidget* parent)
     } else if (m_kind == "factor") {
         setDecimals(4);
         setSingleStep(0.01);
+    } else if (m_kind == "angle") {
+        setDecimals(4);
+        setSingleStep(1.0);
+    } else if (m_kind == "scale") {
+        setDecimals(5);
+        setSingleStep(0.1);
     } else {
         setDecimals(6);
         setSingleStep(0.01);
@@ -189,7 +195,7 @@ void AdjustPanel::rebuild(const QJsonObject& operation)
         auto* label = new QLabel(param.value(QStringLiteral("label")).toString(), m_fields);
         label->setMinimumWidth(96);
         row->addWidget(label);
-        const int count = kind == QLatin1String("vector") ? 3 : 1;
+        const int count = kind == QLatin1String("vector") || kind == QLatin1String("scale") ? 3 : 1;
         for (int component = 0; component < count; ++component) {
             auto* field = new ValueField(kind, m_fields);
             field->setProperty(ParamName, name);
@@ -220,7 +226,8 @@ void AdjustPanel::rebuild(const QJsonObject& operation)
         const QString name = param.value(QStringLiteral("name")).toString();
         if (!args.contains(name)) {
             const double fallback = param.value(QStringLiteral("default")).toDouble();
-            args.insert(name, param.value(QStringLiteral("kind")).toString() == QLatin1String("vector")
+            const QString kind = param.value(QStringLiteral("kind")).toString();
+            args.insert(name, kind == QLatin1String("vector") || kind == QLatin1String("scale")
                     ? QJsonValue(QJsonArray{fallback, fallback, fallback})
                     : QJsonValue(fallback));
         }

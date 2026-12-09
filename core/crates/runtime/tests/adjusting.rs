@@ -216,3 +216,53 @@ fn typed_values_read_units() {
     assert_eq!(units::parse("50", ParamKind::Factor), Some(0.5));
     assert_eq!(units::parse("nope", ParamKind::Length), None);
 }
+
+#[test]
+fn moving_turning_and_scaling_by_an_amount() {
+    let mut document = Document::new();
+    document.run("mesh.add_cube", &json!({})).unwrap();
+    let node = *document.selection().last().unwrap();
+    let trs = |document: &Document| mishmesh_runtime::anim::posed_trs(document.store(), node);
+
+    document
+        .run("transform.move", &json!({"offset": [1.0, 2.0, 0.0]}))
+        .unwrap();
+    assert_eq!(trs(&document).0, [1.0, 2.0, 0.0]);
+    document
+        .adjust_last(&json!({"offset": [0.0, 0.0, 3.0]}))
+        .unwrap();
+    assert_eq!(trs(&document).0, [0.0, 0.0, 3.0]);
+
+    document
+        .run(
+            "transform.rotate",
+            &json!({"angle": 90.0, "axis": [0.0, 0.0, 1.0]}),
+        )
+        .unwrap();
+    let turned = glam::Quat::from_array(trs(&document).1);
+    assert!(turned.angle_between(glam::Quat::from_rotation_z(90f32.to_radians())) < 1e-4);
+    document.adjust_last(&json!({"angle": 45.0})).unwrap();
+    let turned = glam::Quat::from_array(trs(&document).1);
+    assert!(turned.angle_between(glam::Quat::from_rotation_z(45f32.to_radians())) < 1e-4);
+
+    document
+        .run("transform.scale", &json!({"factors": [2.0, 1.0, 1.0]}))
+        .unwrap();
+    assert_eq!(trs(&document).2, [2.0, 1.0, 1.0]);
+
+    // In edit mode the selected points move, about their centre.
+    document.run("mesh.edit", &json!({})).unwrap();
+    document.run("mesh.select_all", &json!({})).unwrap();
+    document
+        .run("transform.scale", &json!({"factors": [0.5, 0.5, 0.5]}))
+        .unwrap();
+    assert!(extent(&document) > 0.49 && extent(&document) < 0.51);
+    document
+        .adjust_last(&json!({"factors": [2.0, 2.0, 2.0]}))
+        .unwrap();
+    assert!(extent(&document) > 1.99 && extent(&document) < 2.01);
+    assert_eq!(
+        document.command_params("transform.rotate")[0].kind,
+        ParamKind::Angle
+    );
+}

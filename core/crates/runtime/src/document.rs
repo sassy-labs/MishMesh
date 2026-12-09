@@ -191,6 +191,7 @@ impl Document {
         crate::bake::register(&mut commands);
         crate::images::register(&mut commands);
         crate::modeling::register(&mut commands);
+        crate::transform_by::register(&mut commands);
         crate::fitting::register(&mut commands);
         crate::morph::register(&mut commands);
         crate::brush::register(&mut commands);
