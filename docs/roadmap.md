@@ -143,7 +143,7 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
     its value, with units and arithmetic, shown by the pointer; the Adjust Last Operation panel
     (F9) re-runs the last bevel, shape, subdivide, decimate and the like with new values as one
     undo step.*
-    *2026-12-09 (ADR-0050, Proposed): typing during a gizmo drag sets the distance, angle or
+    *2026-12-09 (ADR-0050): typing during a gizmo drag sets the distance, angle or
     scale factor; every drag shows its amount by the pointer and can be adjusted afterwards as
     Move, Rotate or Scale.*
 
