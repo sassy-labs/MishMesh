@@ -32,6 +32,12 @@
 //! to neither) and previews the cut on to the pointer; Return confirms, Esc or a right click
 //! cancels. Bisect cuts the selected faces along a line dragged across the view, when the button
 //! comes up.
+//!
+//! Box and paint selection pick edit mode's elements by area (ADR-0051). Box select (B, or a
+//! drag with Option/Alt held) takes what a dragged rectangle covers: replacing the selection,
+//! adding to it with Shift, taking from it with Ctrl/Cmd. Paint select (C) runs until Esc, a
+//! right click or Return: a circle follows the pointer, dragging selects what it passes over
+//! (Ctrl/Cmd deselects), and the wheel sizes it. Only what nothing hides is taken.
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use mishmesh_document::Node;
@@ -149,6 +155,17 @@ enum Gesture {
         start: Option<Vec2>,
         end: Vec2,
     },
+    /// Box select: the rectangle's first corner once the button is down, and the pointer.
+    /// `once` for a drag with Alt held, which ends when the button comes up even as a click.
+    BoxSelect {
+        start: Option<Vec2>,
+        end: Vec2,
+        once: bool,
+    },
+    /// Paint select, and how a held button paints: selecting or deselecting.
+    PaintSelect {
+        painting: Option<SelectOp>,
+    },
     /// The loop cut tool: the edge under the pointer, if any, and how many cuts.
     LoopCut {
         edge: Option<u32>,
@@ -213,6 +230,8 @@ pub(crate) struct Controller {
     pub brush_hover: Option<crate::brushes::Hover>,
     /// What's been typed while a tool runs, which sets its value instead of the pointer.
     typed: Option<String>,
+    /// Paint select's radius, in pixels; kept between uses.
+    paint_radius: f32,
 }
 
 /// A running tool's value, as the viewport shows it by the pointer (ADR-0049).
@@ -260,6 +279,7 @@ impl Default for Controller {
             last_pointer: Vec2::ZERO,
             brush_hover: None,
             typed: None,
+            paint_radius: 25.0,
         }
     }
 }
@@ -376,6 +396,8 @@ impl Controller {
                     | Gesture::LoopCut { .. }
                     | Gesture::Knife { .. }
                     | Gesture::Bisect { .. }
+                    | Gesture::BoxSelect { .. }
+                    | Gesture::PaintSelect { .. }
             )
         {
             return false;
@@ -425,6 +447,20 @@ impl Controller {
                     start: None,
                     end: pixel,
                 };
+                self.hot = None;
+                true
+            }
+            "mesh.select_box" => {
+                self.gesture = Gesture::BoxSelect {
+                    start: None,
+                    end: pixel,
+                    once: false,
+                };
+                self.hot = None;
+                true
+            }
+            "mesh.select_paint" => {
+                self.gesture = Gesture::PaintSelect { painting: None };
                 self.hot = None;
                 true
             }
@@ -609,6 +645,9 @@ impl Controller {
     /// Return: confirms a modal tool in a view `size` pixels large. Returns whether there was
     /// one.
     pub fn confirm(&mut self, document: &mut Document, size: Vec2) -> bool {
+        if let Gesture::PaintSelect { .. } | Gesture::BoxSelect { .. } = self.gesture {
+            return self.cancel(document);
+        }
         if let Gesture::Knife { path, .. } = &mut self.gesture {
             // Fewer than two points: nothing to cut, the tool just ends.
             let path = std::mem::take(path);
@@ -667,6 +706,11 @@ impl Controller {
     /// Wheel steps while a tool runs: loop cut's number of cuts. Returns whether a tool took them
     /// (instead of the camera zooming).
     pub fn wheel(&mut self, steps: f32) -> bool {
+        // Paint select's circle grows and shrinks.
+        if let Gesture::PaintSelect { .. } = self.gesture {
+            self.paint_radius = (self.paint_radius * 1.1f32.powf(steps)).clamp(4.0, 500.0);
+            return true;
+        }
         let Gesture::LoopCut { cuts, scroll, .. } = &mut self.gesture else {
             return false;
         };
@@ -774,6 +818,64 @@ impl Controller {
             GizmoChange::Rotate(rotation) => ("transform.rotate", rotate_args(rotation)),
             GizmoChange::Scale(factors) => ("transform.scale", scale_args(factors, drag.axes())),
         })
+    }
+
+    /// The selection area box or paint select shows, in pixels, while one runs (ADR-0051).
+    pub(crate) fn selection_region(&self) -> Option<crate::edit::Region> {
+        match self.gesture {
+            Gesture::BoxSelect {
+                start: Some(start),
+                end,
+                ..
+            } => Some(crate::edit::Region::Rect(start, end)),
+            Gesture::PaintSelect { .. } => Some(crate::edit::Region::Circle(
+                self.last_pointer,
+                self.paint_radius * self.ui_scale,
+            )),
+            _ => None,
+        }
+    }
+
+    /// Selects or deselects (`op`) the edited mesh's elements in `region`. Returns whether the
+    /// selection changed.
+    fn select_region(
+        &self,
+        document: &mut Document,
+        size: Vec2,
+        region: crate::edit::Region,
+        op: SelectOp,
+    ) -> bool {
+        let (Some(state), Some(editable)) = (document.edit_mode(), document.editable()) else {
+            return false;
+        };
+        let world = scene::world_matrix(document.store(), state.node);
+        let view = View::new(&self.camera, size);
+        let ids = crate::edit::inside(
+            document.store(),
+            &editable.form,
+            world,
+            state.domain,
+            &view,
+            region,
+        );
+        if ids.is_empty() && op != SelectOp::Replace {
+            return false;
+        }
+        document.select_elements(&ids, op)
+    }
+
+    /// Paints with paint select's circle at `pixel`, if its button is down.
+    fn paint_selection(&mut self, document: &mut Document, size: Vec2, pixel: Vec2) -> bool {
+        let Gesture::PaintSelect { painting: Some(op) } = self.gesture else {
+            return false;
+        };
+        let radius = self.paint_radius * self.ui_scale;
+        self.select_region(
+            document,
+            size,
+            crate::edit::Region::Circle(pixel, radius),
+            op,
+        )
     }
 
     /// Where the pointer is, in pixels.
@@ -961,7 +1063,10 @@ impl Controller {
     /// Loop cut's and inset's part of [`Self::tool_overlay`].
     fn loop_cut_overlay(&self, document: &Document, size: Vec2) -> Option<Vec<OverlayVertex>> {
         match self.gesture {
-            Gesture::Inset { .. } | Gesture::Bevel { .. } => Some(Vec::new()),
+            Gesture::Inset { .. }
+            | Gesture::Bevel { .. }
+            | Gesture::BoxSelect { .. }
+            | Gesture::PaintSelect { .. } => Some(Vec::new()),
             Gesture::LoopCut { edge, cuts, .. } => {
                 let mut out = Vec::new();
                 let (Some(edge), Some(state), Some(editable)) =
@@ -1025,7 +1130,38 @@ impl Controller {
                 return true;
             }
             (Gesture::Knife { .. } | Gesture::Bisect { .. }, Button::Middle) => return false,
+            (Gesture::BoxSelect { start, end, .. }, Button::Left) => {
+                *start = Some(pixel);
+                *end = pixel;
+                return true;
+            }
+            (Gesture::PaintSelect { painting }, Button::Left) => {
+                *painting = Some(if modifiers.ctrl {
+                    SelectOp::Remove
+                } else {
+                    SelectOp::Add
+                });
+                document.begin_interaction("Select");
+                self.paint_selection(document, size, pixel);
+                return true;
+            }
+            (Gesture::BoxSelect { .. } | Gesture::PaintSelect { .. }, Button::Right) => {
+                return self.cancel(document);
+            }
+            (Gesture::BoxSelect { .. } | Gesture::PaintSelect { .. }, Button::Middle) => {
+                return false;
+            }
             _ => {}
+        }
+        // Option/Alt-dragging in edit mode draws a selection box, wherever it starts.
+        if button == Button::Left && modifiers.alt && document.edit_mode().is_some() {
+            self.gesture = Gesture::BoxSelect {
+                start: Some(pixel),
+                end: pixel,
+                once: true,
+            };
+            self.hot = None;
+            return true;
         }
         if let Gesture::Inset { .. }
         | Gesture::Bevel { .. }
@@ -1409,6 +1545,15 @@ impl Controller {
                 *end = pixel;
                 start.is_some()
             }
+            Gesture::BoxSelect { start, end, .. } => {
+                *end = pixel;
+                start.is_some()
+            }
+            // The circle follows the pointer, painting while the button is down.
+            Gesture::PaintSelect { .. } => {
+                self.paint_selection(document, size, pixel);
+                true
+            }
             Gesture::LoopCut { .. } => {
                 let under = self.edge_under(document, size, pixel);
                 let Gesture::LoopCut { edge, .. } = &mut self.gesture else {
@@ -1514,6 +1659,40 @@ impl Controller {
                 document.end_interaction();
                 true
             }
+            Gesture::BoxSelect {
+                start: Some(start),
+                end,
+                once,
+            } if button == Button::Left => {
+                // A click (no box) keeps B's tool waiting for a drag; Alt's ends.
+                if start.distance(end) <= CLICK_SLOP {
+                    self.gesture = if once {
+                        Gesture::Idle
+                    } else {
+                        Gesture::BoxSelect {
+                            start: None,
+                            end,
+                            once,
+                        }
+                    };
+                    return true;
+                }
+                self.gesture = Gesture::Idle;
+                let op = if self.modifiers.ctrl {
+                    SelectOp::Remove
+                } else if self.modifiers.shift {
+                    SelectOp::Add
+                } else {
+                    SelectOp::Replace
+                };
+                self.select_region(document, size, crate::edit::Region::Rect(start, end), op);
+                true
+            }
+            Gesture::PaintSelect { painting: Some(_) } if button == Button::Left => {
+                self.gesture = Gesture::PaintSelect { painting: None };
+                document.end_interaction();
+                true
+            }
             Gesture::Cube { start, dragged, .. } if button == Button::Left => {
                 self.gesture = Gesture::Idle;
                 if dragged {
@@ -1564,7 +1743,18 @@ impl Controller {
                 true
             }
             // Nothing changed yet.
-            Gesture::LoopCut { .. } | Gesture::Knife { .. } | Gesture::Bisect { .. } => {
+            Gesture::LoopCut { .. }
+            | Gesture::Knife { .. }
+            | Gesture::Bisect { .. }
+            | Gesture::BoxSelect { .. } => {
+                self.gesture = Gesture::Idle;
+                true
+            }
+            // Paint select ends, keeping what it painted.
+            Gesture::PaintSelect { painting } => {
+                if painting.is_some() {
+                    document.end_interaction();
+                }
                 self.gesture = Gesture::Idle;
                 true
             }
@@ -1839,6 +2029,95 @@ mod tests {
             [0.0; 3],
             "one undo step"
         );
+    }
+
+    #[test]
+    fn box_and_paint_select_take_what_they_cover() {
+        use mishmesh_mesh::polygon::SelectDomain;
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        document.run("mesh.edit", &json!({})).unwrap();
+        document.run("mesh.select_none", &json!({})).unwrap();
+        let selected = |document: &Document| {
+            let form = &document.editable().unwrap().form;
+            let mut at: Vec<[f32; 3]> = form
+                .selected_points()
+                .into_iter()
+                .map(|p| form.position(p))
+                .collect();
+            at.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            at
+        };
+        let camera = controller.camera;
+        let at = |x: f32, y: f32| {
+            View::new(&camera, SIZE)
+                .project(Vec3::new(x, y, 0.0))
+                .unwrap()
+        };
+
+        // B, then a box around the right side's two corners.
+        assert!(controller.start_tool(&mut document, SIZE, at(0.0, 0.0), "mesh.select_box"));
+        assert!(
+            controller.tool_overlay(&document, SIZE).is_some(),
+            "no gizmo meanwhile"
+        );
+        controller.pointer_down(&mut document, SIZE, at(0.5, 1.5), Button::Left, NONE);
+        controller.pointer_move(&mut document, SIZE, at(1.5, -1.5));
+        assert!(controller.selection_region().is_some());
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert_eq!(selected(&document), [[1.0, -1.0, 0.0], [1.0, 1.0, 0.0]]);
+        assert!(
+            controller.selection_region().is_none(),
+            "one box, then the tool ends"
+        );
+
+        // Option-drag a box around the top left corner, with Shift adding it.
+        let alt = Modifiers { alt: true, ..NONE };
+        controller.pointer_down(&mut document, SIZE, at(-1.5, 1.5), Button::Left, alt);
+        controller.modifiers = Modifiers {
+            shift: true,
+            ..NONE
+        };
+        controller.pointer_move(&mut document, SIZE, at(-0.5, 0.5));
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert_eq!(selected(&document).len(), 3);
+        // Ctrl takes away what the box covers.
+        controller.pointer_down(&mut document, SIZE, at(0.5, 1.5), Button::Left, alt);
+        controller.modifiers = Modifiers { ctrl: true, ..NONE };
+        controller.pointer_move(&mut document, SIZE, at(1.5, 0.5));
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        controller.modifiers = NONE;
+        assert_eq!(selected(&document), [[-1.0, 1.0, 0.0], [1.0, -1.0, 0.0]]);
+
+        // Paint select: a stroke along the bottom edge in edge mode takes it, as one undo step.
+        document.run("mesh.select_none", &json!({})).unwrap();
+        document.run("mesh.select_edges", &json!({})).unwrap();
+        assert!(controller.start_tool(&mut document, SIZE, at(-0.5, -1.0), "mesh.select_paint"));
+        controller.pointer_move(&mut document, SIZE, at(-0.5, -1.0));
+        assert!(
+            selected(&document).is_empty(),
+            "nothing until the button is down"
+        );
+        controller.pointer_down(&mut document, SIZE, at(-0.5, -1.0), Button::Left, NONE);
+        controller.pointer_move(&mut document, SIZE, at(0.5, -1.0));
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert_eq!(selected(&document), [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0]]);
+        let form = &document.editable().unwrap().form;
+        assert_eq!(
+            form.edges()
+                .filter(|&e| form.is_selected(SelectDomain::Edge, e))
+                .count(),
+            1
+        );
+        assert_eq!(document.undo_label(), Some("Select"));
+        // The wheel sizes the circle; the tool runs until Esc.
+        let before = controller.paint_radius;
+        assert!(controller.wheel(2.0));
+        assert!(controller.paint_radius > before);
+        assert!(controller.selection_region().is_some());
+        assert!(controller.cancel(&mut document));
+        assert!(controller.selection_region().is_none());
+        assert_eq!(selected(&document).len(), 2, "Esc keeps what was painted");
     }
 
     #[test]

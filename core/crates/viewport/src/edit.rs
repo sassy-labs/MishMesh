@@ -491,3 +491,80 @@ pub(crate) fn pick(
         }
     }
 }
+
+/// A part of the view that box and paint selection select in (ADR-0051), in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Region {
+    /// A rectangle between two corners, in either order.
+    Rect(glam::Vec2, glam::Vec2),
+    /// A circle: its centre and radius.
+    Circle(glam::Vec2, f32),
+}
+
+impl Region {
+    fn contains(&self, pixel: glam::Vec2) -> bool {
+        match *self {
+            Self::Rect(a, b) => pixel.cmpge(a.min(b)).all() && pixel.cmple(a.max(b)).all(),
+            Self::Circle(centre, radius) => pixel.distance(centre) <= radius,
+        }
+    }
+}
+
+/// The edited mesh's elements of `domain` that `region` takes and nothing in the scene hides:
+/// points inside it; edges with both ends inside a rectangle, or passing through a circle; faces
+/// whose centre is inside it.
+pub(crate) fn inside(
+    read: &impl mishmesh_store::Read,
+    form: &PolygonMesh,
+    world: Mat4,
+    domain: SelectDomain,
+    view: &crate::gizmo::View,
+    region: Region,
+) -> Vec<u32> {
+    use glam::Vec3;
+    let at = |p: u32| world.transform_point3(Vec3::from_array(form.position(p)));
+    let visible = |point: Vec3| {
+        let Some(screen) = view.project(point) else {
+            return false;
+        };
+        let ray = view.ray(screen);
+        let distance = point.distance(ray.origin);
+        crate::scene::hit(read, &ray).is_none_or(|(t, _)| t >= distance * 0.995)
+    };
+    let taken = |point: Vec3| view.project(point).is_some_and(|s| region.contains(s));
+    match domain {
+        SelectDomain::Point => form
+            .points()
+            .filter(|&p| taken(at(p)) && visible(at(p)))
+            .collect(),
+        SelectDomain::Edge => form
+            .edges()
+            .filter(|&e| {
+                let [a, b] = form.edge_points(e).map(at);
+                match region {
+                    Region::Rect(..) => taken(a) && taken(b) && visible((a + b) * 0.5),
+                    Region::Circle(centre, radius) => {
+                        let (Some(sa), Some(sb)) = (view.project(a), view.project(b)) else {
+                            return false;
+                        };
+                        let ab = sb - sa;
+                        let t = if ab.length_squared() > 0.0 {
+                            ((centre - sa).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        (sa + ab * t).distance(centre) <= radius && visible(a.lerp(b, t))
+                    }
+                }
+            })
+            .collect(),
+        SelectDomain::Face => form
+            .faces()
+            .filter(|&f| {
+                let points: Vec<Vec3> = form.face_points(f).map(at).collect();
+                let centre = points.iter().sum::<Vec3>() / points.len().max(1) as f32;
+                taken(centre) && visible(centre)
+            })
+            .collect(),
+    }
+}

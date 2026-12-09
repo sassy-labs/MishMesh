@@ -158,6 +158,8 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    the object, so it stays where it was on screen.
 4. **Box and paint selection in edit mode** (B, C): drag a rectangle, or paint with a brush
    over points, edges or faces; Shift adds and Ctrl takes away.
+   *2026-12-09 (ADR-0051, Proposed): B or Option-drag draws a box, C paints with a circle the
+   wheel sizes; Shift adds, Ctrl/Cmd takes away.*
 5. **Separate** (P): move the selected points, edges or faces into a new mesh on a new node.
 6. **Reparenting by dragging** in the outliner: drop a node on another to parent it, between
    nodes to reorder, and on the scene to unparent, keeping where it is in the world.

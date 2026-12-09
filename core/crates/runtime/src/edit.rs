@@ -205,6 +205,8 @@ pub(crate) fn register(registry: &mut Registry) {
     }
     registry.register(SelectAll { select: true });
     registry.register(SelectAll { select: false });
+    registry.register(SelectArea { paint: false });
+    registry.register(SelectArea { paint: true });
     registry.register(DeleteElements);
     registry.register(Extrude);
     registry.register(Inset);
@@ -323,6 +325,50 @@ impl Command for SetSelectDomain {
             tx.set(EditMode::DOMAIN, row, self.domain)?;
         }
         Ok(())
+    }
+}
+
+/// Box and paint selection (ADR-0051): tools in the viewport, which starts them from these
+/// commands' keys and menu items. Run on their own (from a script), they fail.
+struct SelectArea {
+    paint: bool,
+}
+
+impl Command for SelectArea {
+    fn info(&self) -> CommandInfo {
+        if self.paint {
+            CommandInfo {
+                id: "mesh.select_paint",
+                label: "Paint Select",
+                menu: Some("Mesh"),
+                // Blender's C (circle select).
+                shortcuts: &["C"],
+            }
+        } else {
+            CommandInfo {
+                id: "mesh.select_box",
+                label: "Box Select",
+                menu: Some("Mesh"),
+                // Blender's B; Option-dragging draws a box too.
+                shortcuts: &["B"],
+            }
+        }
+    }
+
+    fn poll(&self, context: &Context) -> bool {
+        context.edit.is_some()
+    }
+
+    fn run(
+        &self,
+        _tx: &mut Transaction<'_>,
+        _context: &Context,
+        _args: &Value,
+    ) -> Result<(), CommandError> {
+        Err(CommandError::InvalidArguments(format!(
+            "{} is a tool in the viewport: press its key there",
+            self.info().label
+        )))
     }
 }
 

@@ -56,6 +56,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0048](0048-partial-export.md) | Partial export | **Accepted** | — |
 | [0049](0049-typed-values-and-adjust-last-operation.md) | Typed values and Adjust Last Operation | **Accepted** | — |
 | [0050](0050-typed-gizmo-amounts.md) | Typed gizmo amounts | **Accepted** | — |
+| [0051](0051-box-and-paint-selection.md) | Box and paint selection | Proposed | — |
 
 ## Template
 

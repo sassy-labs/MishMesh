@@ -18,6 +18,8 @@ pub enum SelectOp {
     Replace,
     Add,
     Toggle,
+    /// Deselects them.
+    Remove,
 }
 
 impl PolygonMesh {
@@ -78,7 +80,8 @@ impl PolygonMesh {
         for &id in ids {
             let selected = match op {
                 SelectOp::Toggle => !self.is_selected(domain, id),
-                _ => true,
+                SelectOp::Remove => false,
+                SelectOp::Replace | SelectOp::Add => true,
             };
             self.set_selected(domain, id, selected);
         }

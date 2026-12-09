@@ -932,10 +932,14 @@ void MainWindow::buildToolBar()
     if (QMenu* add = m_menus.value(QStringLiteral("Add")))
         m_objectTools << commandButton(shelf, QString(), QStringLiteral("plus"), add);
     m_objectTools << commandButton(shelf, QStringLiteral("node.delete"), QStringLiteral("trash"));
-    // In edit mode Blender's modelling tools, grouped: growing the selection's shape (E, I,
-    // Ctrl+B), cutting it finer or slicing it (Ctrl+R, K, bisect), and removing (M, Ctrl+X, X).
+    // In edit mode selecting by area (B, C), then Blender's modelling tools, grouped: growing the
+    // selection's shape (E, I, Ctrl+B), cutting it finer or slicing it (Ctrl+R, K, bisect), and
+    // removing (M, Ctrl+X, X).
     const auto group = [shelf] { return shelf->addSeparator(); };
-    m_editTools << commandButton(shelf, QStringLiteral("mesh.extrude"), QStringLiteral("arrow.up.square"))
+    m_editTools << commandButton(shelf, QStringLiteral("mesh.select_box"), QStringLiteral("rectangle.dashed"))
+                << commandButton(shelf, QStringLiteral("mesh.select_paint"), QStringLiteral("circle.dashed"))
+                << group()
+                << commandButton(shelf, QStringLiteral("mesh.extrude"), QStringLiteral("arrow.up.square"))
                 << commandButton(shelf, QStringLiteral("mesh.inset"), QStringLiteral("square.dashed.inset.filled"))
                 << commandButton(shelf, QStringLiteral("mesh.bevel"), QStringLiteral("rectangle.roundedtop"))
                 << group()

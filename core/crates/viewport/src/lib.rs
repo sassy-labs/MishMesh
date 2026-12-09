@@ -1467,6 +1467,24 @@ impl Viewport {
                 .unwrap_or_else(|| "Camera".to_owned())
         };
         let label = [0.85, 0.85, 0.85, 1.0];
+        // Box select's rectangle, or paint select's circle (ADR-0051).
+        match self.controller.selection_region() {
+            Some(edit::Region::Rect(a, b)) => {
+                let (min, max) = (a.min(b), a.max(b));
+                hud.rect(min, max, [1.0, 1.0, 1.0, 0.06]);
+                hud.frame(min, max, scale, [0.9, 0.9, 0.9, 0.9]);
+            }
+            Some(edit::Region::Circle(centre, radius)) => {
+                let ring: Vec<Vec2> = (0..=48)
+                    .map(|i| {
+                        let angle = i as f32 / 48.0 * std::f32::consts::TAU;
+                        centre + Vec2::new(angle.cos(), angle.sin()) * radius
+                    })
+                    .collect();
+                hud.polyline(&ring, 1.5 * scale, [0.9, 0.9, 0.9, 0.9]);
+            }
+            None => {}
+        }
         // A running tool's value, by the pointer (ADR-0049).
         if let Some(tool) = self.controller.tool_value() {
             let height = 8.0 * scale;
