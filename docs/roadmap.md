@@ -147,6 +147,24 @@ so the gaps are mostly operations on glTF data. Found by searching the code; ite
     scale factor; every drag shows its amount by the pointer and can be adjusted afterwards as
     Move, Rotate or Scale.*
 
+## Requests, 2026-12-09
+
+Found while using the editor. Blender's keys in brackets; each also gets a macOS-native one.
+
+1. **Arcball orbiting**: an orbit that can also roll the view about its own axis, as an
+   alternative to the turntable orbit that keeps Z up.
+2. **Fly mode** (Shift+`): WASD to move, the mouse to look, Q/E down and up, the wheel for speed.
+3. **Carrying the view along**: holding a key while dragging the move gizmo moves the camera with
+   the object, so it stays where it was on screen.
+4. **Box and paint selection in edit mode** (B, C): drag a rectangle, or paint with a brush
+   over points, edges or faces; Shift adds and Ctrl takes away.
+5. **Separate** (P): move the selected points, edges or faces into a new mesh on a new node.
+6. **Reparenting by dragging** in the outliner: drop a node on another to parent it, between
+   nodes to reorder, and on the scene to unparent, keeping where it is in the world.
+7. **Proportional editing** (O): moves, rotations and scales fall off around the selection.
+   Comes with soft selection, where each point has a selected amount from 0 to 1 that
+   selection painting (4) can paint and the falloff starts from.
+
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);
 ACES tone mapping, exposure and background colour in the viewport; USDZ export; a validation
