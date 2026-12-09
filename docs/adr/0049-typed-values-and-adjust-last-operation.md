@@ -1,6 +1,6 @@
 # 0049 — Typed values and Adjust Last Operation
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-09
 
 ## Context
