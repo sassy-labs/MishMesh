@@ -60,7 +60,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0052](0052-separate-selection.md) | Separate the selection in edit mode | **Accepted** | — |
 | [0053](0053-reparenting-by-dragging.md) | Reparenting nodes by dragging in the outliner | **Accepted** | — |
 | [0054](0054-proportional-editing.md) | Proportional editing | **Accepted** | — |
-| [0055](0055-soft-selection.md) | Soft selection | Proposed | — |
+| [0055](0055-soft-selection.md) | Soft selection | **Accepted** | — |
 
 ## Template
 

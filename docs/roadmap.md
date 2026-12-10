@@ -172,7 +172,7 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    selection painting (4) can paint and the falloff starts from.
    *2026-12-10 (ADR-0054): O in edit mode; gizmo drags take the points around
    along by a falloff, the wheel sizing the radius.*
-   *2026-12-10 (ADR-0055, Proposed): soft selection: Option-drag in Paint Select paints a
+   *2026-12-10 (ADR-0055): soft selection: Option-drag in Paint Select paints a
    selected amount per point that moves follow and the falloff starts from.*
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
