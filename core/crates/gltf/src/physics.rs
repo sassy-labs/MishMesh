@@ -121,6 +121,19 @@ pub(crate) fn import_roots(
                 row.radius_top = number(&params, "radiusTop", defaults.radius_top);
                 row.radius_bottom = number(&params, "radiusBottom", defaults.radius_bottom);
             }
+            // Endless along a side it gives no size for.
+            "plane" => {
+                row.kind = ShapeKind::Plane;
+                row.size = [
+                    number(&params, "sizeX", 0.0),
+                    0.0,
+                    number(&params, "sizeZ", 0.0),
+                ];
+                row.double_sided = params
+                    .get("doubleSided")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            }
             _ => {
                 row.kind = ShapeKind::Box;
                 row.size = vector(&params, "size", defaults.size);
@@ -316,6 +329,19 @@ pub(crate) fn export_roots(read: &impl Read) -> (Option<Value>, Option<Value>, I
                 ShapeKind::Sphere => ("sphere", json!({ "radius": s.radius })),
                 ShapeKind::Capsule => ("capsule", json!({ "height": s.height, "radiusTop": s.radius_top, "radiusBottom": s.radius_bottom })),
                 ShapeKind::Cylinder => ("cylinder", json!({ "height": s.height, "radiusTop": s.radius_top, "radiusBottom": s.radius_bottom })),
+                ShapeKind::Plane => {
+                    let mut plane = Map::new();
+                    if s.size[0] > 0.0 {
+                        plane.insert("sizeX".into(), json!(s.size[0]));
+                    }
+                    if s.size[2] > 0.0 {
+                        plane.insert("sizeZ".into(), json!(s.size[2]));
+                    }
+                    if s.double_sided {
+                        plane.insert("doubleSided".into(), json!(true));
+                    }
+                    ("plane", Value::Object(plane))
+                }
             };
             let mut object = Map::new();
             object.insert("type".into(), json!(kind));

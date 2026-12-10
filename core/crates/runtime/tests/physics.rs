@@ -231,3 +231,55 @@ fn a_jointed_ball_swings_like_a_pendulum() {
     // It swung down, rather than falling free (which would take it 5 m in a second).
     assert!(lowest < 2.5 && lowest > 1.9, "lowest {lowest}");
 }
+
+/// A ball dropped onto a plane shape (`KHR_implicit_shapes`' plane, facing +Y) at y = 0: endless
+/// and one-sided, endless and double-sided, and sized; each keeps its plane through export.
+#[test]
+fn planes_stop_the_ball_and_round_trip() {
+    for plane in [
+        json!({}),
+        json!({"doubleSided": true}),
+        json!({"sizeX": 4.0, "sizeZ": 2.0}),
+    ] {
+        let json = json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_implicit_shapes", "KHR_physics_rigid_bodies"],
+            "extensions": {"KHR_implicit_shapes": {"shapes": [
+                {"type": "plane", "plane": plane},
+                {"type": "sphere", "sphere": {"radius": 0.5}}
+            ]}},
+            "scenes": [{"nodes": [0, 1]}],
+            "nodes": [
+                {"name": "Floor", "extensions": {"KHR_physics_rigid_bodies": {"collider": {"geometry": {"shape": 0}}}}},
+                {"name": "Ball", "translation": [0.0, 2.0, 0.0], "extensions": {"KHR_physics_rigid_bodies": {
+                    "motion": {"mass": 1.0}, "collider": {"geometry": {"shape": 1}}}}}
+            ]
+        });
+        let mut document =
+            Document::open(json.to_string().as_bytes(), &mut |_| Err(String::new())).unwrap();
+        let shape = |document: &Document| {
+            let store = document.store();
+            store
+                .rows::<doc::Shape>()
+                .map(|s| store.get_row(s).unwrap())
+                .find(|s| s.kind == doc::ShapeKind::Plane)
+                .expect("a plane")
+        };
+        let original = shape(&document);
+        let reopened = Document::open(&document.export_glb(), &mut |_| Err(String::new())).unwrap();
+        assert_eq!(shape(&reopened), original, "{plane}");
+
+        let store = document.store();
+        let ball = store
+            .rows::<doc::Node>()
+            .find(|&n| store.get(doc::Node::NAME, n).unwrap().as_deref() == Some("Ball"))
+            .unwrap();
+        document.start_physics();
+        for _ in 0..180 {
+            document.step_physics(1.0 / 60.0);
+        }
+        let rest = mishmesh_runtime::anim::posed_trs(document.store(), ball).0[1];
+        assert!(rest > 0.4 && rest < 0.6, "{plane}: rests at {rest}");
+        document.stop_physics();
+    }
+}

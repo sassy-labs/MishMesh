@@ -51,6 +51,8 @@ pub(crate) fn register(registry: &mut Registry) {
 }
 
 type V = rapier3d::math::Vector;
+/// How thick a plane collider is, other than an endless one-sided one.
+const PLANE_THICKNESS: f32 = 0.01;
 type Q = rapier3d::math::Rotation;
 
 /// A node's transform in the world, as translation, rotation and scale (shear ignored), at its
@@ -175,6 +177,23 @@ fn shape_collider(
                 shape.height * 0.5 * s.y,
                 shape.radius_top.max(shape.radius_bottom) * across,
             ),
+            // An endless one-sided plane is solid below; otherwise a thin slab, endless sides
+            // reaching far.
+            ShapeKind::Plane
+                if !shape.double_sided && shape.size[0] <= 0.0 && shape.size[2] <= 0.0 =>
+            {
+                ColliderBuilder::halfspace(rapier3d::na::Unit::new_unchecked(V::Y))
+            }
+            ShapeKind::Plane => {
+                let half = |size: f32, scale: f32| {
+                    if size > 0.0 { size * 0.5 * scale } else { 1e5 }
+                };
+                ColliderBuilder::cuboid(
+                    half(shape.size[0], s.x),
+                    PLANE_THICKNESS * 0.5,
+                    half(shape.size[2], s.z),
+                )
+            }
         });
     }
     // A node's mesh, its points carried into the body's frame.

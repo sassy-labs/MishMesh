@@ -39,6 +39,28 @@ fn outline(shape: &Shape) -> Vec<Vec<Vec3>> {
             .into_iter()
             .map(|normal| circle(Vec3::ZERO, normal, shape.radius))
             .collect(),
+        // Its edges (an endless side drawn 10 long, open), and a short line along its normal, or
+        // both ways when it's double sided.
+        ShapeKind::Plane => {
+            let reach = |size: f32| if size > 0.0 { size * 0.5 } else { 5.0 };
+            let (x, z) = (reach(shape.size[0]), reach(shape.size[2]));
+            let corner = |a: f32, b: f32| Vec3::new(a * x, 0.0, b * z);
+            let mut lines = Vec::new();
+            if shape.size[2] > 0.0 {
+                lines.push(vec![corner(-1.0, -1.0), corner(1.0, -1.0)]);
+                lines.push(vec![corner(-1.0, 1.0), corner(1.0, 1.0)]);
+            }
+            if shape.size[0] > 0.0 {
+                lines.push(vec![corner(-1.0, -1.0), corner(-1.0, 1.0)]);
+                lines.push(vec![corner(1.0, -1.0), corner(1.0, 1.0)]);
+            }
+            lines.push(vec![corner(-1.0, 0.0), corner(1.0, 0.0)]);
+            lines.push(vec![corner(0.0, -1.0), corner(0.0, 1.0)]);
+            let normal = x.min(z) * 0.4;
+            let below = if shape.double_sided { -normal } else { 0.0 };
+            lines.push(vec![Vec3::Y * below, Vec3::Y * normal]);
+            lines
+        }
         ShapeKind::Capsule | ShapeKind::Cylinder => {
             let half = shape.height * 0.5;
             let (top, bottom) = (shape.radius_top, shape.radius_bottom);

@@ -194,6 +194,16 @@ fn shape_handles(shape: &Shape) -> Vec<(ValueHandle, Vec3)> {
             })
             .collect(),
         ShapeKind::Sphere => vec![(ValueHandle::Radius, Vec3::X * shape.radius)],
+        // On the edges of a sized side; an endless one has none.
+        ShapeKind::Plane => [0, 2]
+            .into_iter()
+            .filter(|&axis| shape.size[axis] > 0.0)
+            .map(|axis| {
+                let mut at = Vec3::ZERO;
+                at[axis] = shape.size[axis] * 0.5;
+                (ValueHandle::Size(axis), at)
+            })
+            .collect(),
         ShapeKind::Capsule | ShapeKind::Cylinder => {
             let cap = if shape.kind == ShapeKind::Capsule {
                 shape.radius_top
@@ -254,7 +264,7 @@ pub(crate) fn drag(
                 Some(((at - origin).dot(axis) / scale).max(1e-4))
             };
             match (shape.kind, handle) {
-                (ShapeKind::Box, ValueHandle::Size(axis)) => {
+                (ShapeKind::Box | ShapeKind::Plane, ValueHandle::Size(axis)) => {
                     let mut local = Vec3::ZERO;
                     local[axis] = 1.0;
                     let mut size = shape.size;

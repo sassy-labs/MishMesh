@@ -1,7 +1,8 @@
 //! Making colliders that fit a mesh (ADR-0029): a convex hull, or the box, sphere, capsule or
-//! cylinder that best encloses it.
+//! cylinder that best encloses it, or a plane on top of it (its thinnest way facing up).
 //!
 //! - `physics.fit_box`, `physics.fit_sphere`, `physics.fit_capsule`, `physics.fit_cylinder`,
+//!   `physics.fit_plane`,
 //!   `physics.fit_hull` (`{"max_points": n?}`), `physics.collide_mesh`: give each selected node
 //!   with a mesh a collider fitted to it,
 //!   replacing the collider it had. Implicit shapes are centred on the node using them and turned
@@ -27,7 +28,9 @@ use serde_json::Value;
 use crate::command::{Command, CommandError, CommandInfo, Context, Param, Registry};
 
 pub(crate) fn register(registry: &mut Registry) {
-    for kind in ["box", "sphere", "capsule", "cylinder", "hull", "mesh"] {
+    for kind in [
+        "box", "sphere", "capsule", "cylinder", "plane", "hull", "mesh",
+    ] {
         registry.register(FitCollider(kind));
     }
 }
@@ -178,6 +181,41 @@ pub fn fit(points: &[Vec3], kind: ShapeKind) -> Option<Fit> {
     }
     let axes = principal_axes(points);
     Some(match kind {
+        // The box's face across its thinnest side, the upper one: a floor's top.
+        ShapeKind::Plane => {
+            let (aligned_centre, aligned) = box_along(points, Mat3::IDENTITY);
+            let (centre, size) = box_along(points, axes);
+            let thinnest = |s: Vec3| s.min_element();
+            let (centre, size, frame) = if thinnest(size) < thinnest(aligned) * 0.95 {
+                (centre, size, axes)
+            } else {
+                (aligned_centre, aligned, Mat3::IDENTITY)
+            };
+            // Upwards unless another side is clearly thinner (a cube's top, not a side).
+            let k = [1, 0, 2]
+                .into_iter()
+                .reduce(|best, a| if size[a] < size[best] * 0.98 { a } else { best })
+                .expect("three");
+            // The thin axis, pointing up rather than down.
+            let mut normal = frame.col(k);
+            if normal.y < -1e-4 || (normal.y.abs() <= 1e-4 && normal.dot(Vec3::ONE) < 0.0) {
+                normal = -normal;
+            }
+            let rotation = y_to(normal);
+            let reach = |local: Vec3| {
+                let d = frame.transpose() * (rotation * local);
+                (0..3).map(|i| d[i].abs() * size[i]).sum::<f32>()
+            };
+            Fit {
+                shape: Shape {
+                    kind,
+                    size: [reach(Vec3::X).max(1e-4), 0.0, reach(Vec3::Z).max(1e-4)],
+                    ..Shape::default()
+                },
+                centre: centre + normal * size[k] * 0.5,
+                rotation,
+            }
+        }
         ShapeKind::Box => {
             // Along the mesh's own axes or its principal ones, whichever is smaller.
             let (aligned_centre, aligned) = box_along(points, Mat3::IDENTITY);
@@ -431,6 +469,7 @@ impl Command for FitCollider {
             "sphere" => ("physics.fit_sphere", "Fit Sphere Collider"),
             "capsule" => ("physics.fit_capsule", "Fit Capsule Collider"),
             "cylinder" => ("physics.fit_cylinder", "Fit Cylinder Collider"),
+            "plane" => ("physics.fit_plane", "Fit Plane Collider"),
             "hull" => ("physics.fit_hull", "Fit Convex Hull Collider"),
             _ => ("physics.collide_mesh", "Collide with Mesh"),
         };
@@ -533,6 +572,7 @@ impl Command for FitCollider {
                         "sphere" => ShapeKind::Sphere,
                         "capsule" => ShapeKind::Capsule,
                         "cylinder" => ShapeKind::Cylinder,
+                        "plane" => ShapeKind::Plane,
                         _ => {
                             return Err(CommandError::InvalidArguments(format!(
                                 "unknown shape `{other}`"
@@ -593,6 +633,40 @@ mod tests {
             (size[0] - 1.0).abs() < 1e-3 && (size[2] - 4.0).abs() < 1e-3,
             "{size:?}"
         );
+    }
+
+    #[test]
+    fn a_plane_fits_on_top_across_the_thinnest_side() {
+        // A slab 4 wide, 0.2 thick, 2 deep, its top at y = 1.
+        let points: Vec<Vec3> = [-1.0f32, 1.0]
+            .into_iter()
+            .flat_map(|x| [-1.0f32, 1.0].map(move |z| (x, z)))
+            .flat_map(|(x, z)| [0.8f32, 1.0].map(move |y| Vec3::new(x * 2.0, y, z)))
+            .collect();
+        let slab = fit(&points, ShapeKind::Plane).unwrap();
+        assert!(slab.centre.distance(Vec3::Y) < 1e-4, "{}", slab.centre);
+        assert!((slab.rotation * Vec3::Y).distance(Vec3::Y) < 1e-4);
+        let [x, _, z] = slab.shape.size;
+        assert!((x - 4.0).abs() < 1e-4 && (z - 2.0).abs() < 1e-4, "{x} {z}");
+        // A wall, thin along X: the plane faces +X, on the wall's +X face.
+        let wall: Vec<Vec3> = points.iter().map(|p| Vec3::new(p.y, p.x, p.z)).collect();
+        let cube: Vec<Vec3> = (0..8)
+            .map(|i| {
+                Vec3::new(
+                    if i & 1 == 0 { -1.0 } else { 1.0 },
+                    if i & 2 == 0 { -1.0 } else { 1.0 },
+                    if i & 4 == 0 { -1.0 } else { 1.0 },
+                )
+            })
+            .collect();
+        let cube = fit(&cube, ShapeKind::Plane).unwrap();
+        assert!(
+            (cube.rotation * Vec3::Y).distance(Vec3::Y) < 1e-4,
+            "a cube's top"
+        );
+        let wall = fit(&wall, ShapeKind::Plane).unwrap();
+        assert!((wall.rotation * Vec3::Y).distance(Vec3::X) < 1e-4);
+        assert!((wall.centre.x - 1.0).abs() < 1e-4);
     }
 
     #[test]

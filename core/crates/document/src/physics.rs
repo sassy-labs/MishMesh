@@ -20,18 +20,22 @@ pub enum ShapeKind {
     Sphere,
     Capsule,
     Cylinder,
+    Plane,
 }
 
 mishmesh_store::reflect_unit_enum!(ShapeKind {
     Box,
     Sphere,
     Capsule,
-    Cylinder
+    Cylinder,
+    Plane
 });
 
 /// `KHR_implicit_shapes`: a shape described by its measurements, centred on the node using it.
 /// Boxes use `size` (full extents); spheres `radius`; capsules and cylinders run along Y, with
-/// `height` between their end circles' centres and a radius at each end.
+/// `height` between their end circles' centres and a radius at each end. Planes face +Y, `size`'s
+/// X and Z their extents, 0 for endless (glTF leaves `sizeX` or `sizeZ` out); one-sided planes
+/// are solid below.
 #[derive(Table, Clone, Debug, PartialEq)]
 #[table(class = Authored)]
 pub struct Shape {
@@ -42,6 +46,8 @@ pub struct Shape {
     pub height: f32,
     pub radius_top: f32,
     pub radius_bottom: f32,
+    /// A plane's: whether it stops things from both sides.
+    pub double_sided: bool,
     pub extras: Extras,
     pub extensions: Extensions,
 }
@@ -56,6 +62,7 @@ impl Default for Shape {
             height: 0.5,
             radius_top: 0.25,
             radius_bottom: 0.25,
+            double_sided: false,
             extras: None,
             extensions: None,
         }

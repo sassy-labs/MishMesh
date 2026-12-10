@@ -197,6 +197,7 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    *2026-12-10: done; each level's strength and width follow its cell size against the
    zoom, so a level passing from strong to faint does it gradually.*
 6. **A plane collider shape.**
+   *2026-12-10 (ADR-0059, Proposed): KHR_implicit_shapes' plane, and Fit Plane Collider.*
 7. **Origin to geometry**: move a node's origin to the centre of its mesh, keeping the mesh
    where it is, for rotating about its middle.
 
