@@ -189,6 +189,8 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
 3. **The orbit method as a menu choice**: Turntable (the default) or Arcball.
    *2026-12-10: done, View → Viewpoint → Orbit Method.*
 4. **Sharp dropdown arrows** on high-resolution screens, without the dark shapes beside them.
+   *2026-12-10: arrows drawn at the size shown (1×, 2×, 3×); the arrow part of buttons has
+   no background in any state, which macOS filled on hover. Hover not checked from here.*
 5. **Grid levels that fade gradually** when zooming out, rather than switching.
 6. **A plane collider shape.**
 7. **Origin to geometry**: move a node's origin to the centre of its mesh, keeping the mesh

@@ -90,24 +90,28 @@ QPalette palette(const Colors& c)
 
 // The stylesheet's few glyphs (chevrons, check marks), painted into PNGs at 1× and 2× since
 // stylesheets take images only from files; the files live as long as the app.
-QString glyph(const QString& name, const QColor& color, const std::function<void(QPainterPath&)>& shape)
+// `shape` is drawn on a 12-point square, scaled to `size` points: the size the stylesheet shows
+// it at, so it's never resampled.
+QString glyph(const QString& name, const QColor& color, const std::function<void(QPainterPath&)>& shape,
+              int size = 12)
 {
     static QTemporaryDir directory;
-    const QString path = directory.filePath(QStringLiteral("%1-%2.png").arg(name, color.name(QColor::HexArgb).mid(1)));
-    for (const int scale : {1, 2}) {
-        QPixmap pixmap(QSize(12, 12) * scale);
+    const QString path = directory.filePath(
+        QStringLiteral("%1-%2-%3.png").arg(name, color.name(QColor::HexArgb).mid(1)).arg(size));
+    for (const int scale : {1, 2, 3}) {
+        QPixmap pixmap(QSize(size, size) * scale);
         pixmap.fill(Qt::transparent);
         QPainter painter(&pixmap);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.scale(scale, scale);
+        painter.scale(scale * size / 12.0, scale * size / 12.0);
         QPainterPath outline;
         shape(outline);
         painter.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.drawPath(outline);
         painter.end();
         QString file = path;
-        if (scale == 2)
-            file.insert(file.lastIndexOf(u'.'), QStringLiteral("@2x"));
+        if (scale > 1)
+            file.insert(file.lastIndexOf(u'.'), QStringLiteral("@%1x").arg(scale));
         pixmap.save(file);
     }
     return path;
@@ -158,6 +162,8 @@ QString styleSheet(const Colors& c, bool dark)
         {QStringLiteral("accentSoft"), rgba(accentSoft)},
         {QStringLiteral("panelFont"), QString::number(points(12))},
         {QStringLiteral("chevron"), glyph(QStringLiteral("chevron-down"), chevronColor, down)},
+        // Buttons' menu arrows are shown at 10 points.
+        {QStringLiteral("arrow"), glyph(QStringLiteral("chevron-down"), chevronColor, down, 10)},
         {QStringLiteral("chevronRight"), glyph(QStringLiteral("chevron-right"), chevronColor, right)},
         {QStringLiteral("check"), glyph(QStringLiteral("check"), Qt::white, check)},
         {QStringLiteral("menuCheck"), glyph(QStringLiteral("check"), c.text, check)},
@@ -183,7 +189,7 @@ QPushButton { color: $text$; background: $surface$; border: 1px solid $border$; 
 QPushButton:hover { background: $surfaceHover$; }
 QPushButton:pressed { background: $pressed$; }
 QPushButton:default { color: white; background: $accent$; border-color: $accent$; }
-QPushButton::menu-indicator { image: url($chevron$); subcontrol-origin: padding; subcontrol-position: right center;
+QPushButton::menu-indicator { image: url($arrow$); subcontrol-origin: padding; subcontrol-position: right center;
     right: 6px; width: 10px; height: 10px; }
 QPushButton:disabled { color: $disabled$; background: transparent; }
 
@@ -191,9 +197,15 @@ QToolButton { color: $text$; background: transparent; border: none; border-radiu
 QToolButton:hover { background: $hover$; }
 QToolButton:pressed, QToolButton:checked { background: $pressed$; }
 QToolButton[popupMode="2"] { padding-right: 16px; }
-QToolButton::menu-button { border: none; width: 16px; }
-QToolButton::menu-arrow { image: url($chevron$); width: 10px; height: 10px; }
-QToolButton::menu-indicator { image: url($chevron$); subcontrol-origin: padding; subcontrol-position: right center;
+QToolButton[popupMode="1"], QToolBar QToolButton[popupMode="1"] { padding-right: 16px; }
+/* The menu arrow's own part has no background in any state, or macOS draws its bezel there on
+   hover. */
+QToolButton::menu-button, QToolButton::menu-button:hover, QToolButton::menu-button:pressed,
+QToolButton::menu-button:open { border: none; background: transparent; width: 14px; }
+QToolButton::menu-arrow, QToolButton::menu-arrow:open { image: url($arrow$); width: 10px; height: 10px; }
+QToolButton::menu-indicator, QToolButton::menu-indicator:pressed, QToolButton::menu-indicator:open {
+    background: transparent; border: none; }
+QToolButton::menu-indicator { image: url($arrow$); subcontrol-origin: padding; subcontrol-position: right center;
     right: 3px; width: 10px; height: 10px; }
 
 QComboBox { color: $text$; background: $surface$; border: 1px solid $border$; border-radius: 6px;
