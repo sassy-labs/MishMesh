@@ -110,9 +110,11 @@ qt_add_executable(mishmesh-qt
     src/DocumentController.hpp
     src/AdjustPanel.cpp
     src/ToolShelf.cpp
+    src/DockGrips.cpp
     src/ExportDialog.cpp
     src/AdjustPanel.hpp
     src/ToolShelf.hpp
+    src/DockGrips.hpp
     src/ExportDialog.hpp
     src/MainWindow.cpp
     src/MainWindow.hpp

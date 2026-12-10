@@ -1,4 +1,5 @@
 #include "MainWindow.hpp"
+#include "DockGrips.hpp"
 #include "ToolShelf.hpp"
 
 #include "AdjustPanel.hpp"
@@ -885,6 +886,11 @@ void MainWindow::buildPanels()
     bottom->setObjectName(QStringLiteral("BottomPanel"));
     auto* bottomDock = addPanel(QStringLiteral("Bottom"), tr("Bottom Panel"), bottom, Qt::BottomDockWidgetArea);
     resizeDocks({bottomDock}, {190}, Qt::Vertical);
+    // The lines between the panels and the views grab a few points either side of them.
+    auto* grips = new DockGrips(this);
+    grips->add(leftDock, Qt::LeftDockWidgetArea);
+    grips->add(rightDock, Qt::RightDockWidgetArea);
+    grips->add(bottomDock, Qt::BottomDockWidgetArea);
 
     // Command-key shortcuts, as in Xcode (Cmd+0, Cmd+Option+0, Cmd+Shift+Y), plus the Mac's Show
     // Sidebar (Ctrl+Cmd+S).
