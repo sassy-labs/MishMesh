@@ -273,6 +273,8 @@ pub(crate) struct Controller {
     typed: Option<String>,
     /// Paint select's radius, in pixels; kept between uses.
     paint_radius: f32,
+    /// Fly mode, while it's on (ADR-0057).
+    pub fly: Option<crate::fly::Fly>,
 }
 
 /// A running tool's value, as the viewport shows it by the pointer (ADR-0049).
@@ -326,6 +328,7 @@ impl Default for Controller {
             brush_hover: None,
             typed: None,
             paint_radius: 25.0,
+            fly: None,
         }
     }
 }
@@ -707,6 +710,9 @@ impl Controller {
     /// Return: confirms a modal tool in a view `size` pixels large. Returns whether there was
     /// one.
     pub fn confirm(&mut self, document: &mut Document, size: Vec2) -> bool {
+        if self.end_fly(true) {
+            return true;
+        }
         if let Gesture::PaintSelect { .. } | Gesture::BoxSelect { .. } = self.gesture {
             return self.cancel(document);
         }
@@ -769,6 +775,9 @@ impl Controller {
     /// proportional editing's radius during a gizmo drag. Returns whether a tool took them
     /// (instead of the camera zooming).
     pub fn wheel(&mut self, document: &mut Document, steps: f32) -> bool {
+        if self.fly_wheel(steps) {
+            return true;
+        }
         // Proportional editing's radius, during a gizmo drag (ADR-0054): the points it takes
         // along are worked out again, and the change applied to them.
         if let Gesture::Elements {
@@ -1046,6 +1055,11 @@ impl Controller {
         })
         .collect();
         !amounts.is_empty() && document.set_soft_amounts(&amounts)
+    }
+
+    /// Whether no drag or modal tool is running.
+    pub(crate) fn idle(&self) -> bool {
+        matches!(self.gesture, Gesture::Idle)
     }
 
     /// Orbits the camera for a drag from `from` to `to`: turntable, or arcball when that's
@@ -1944,6 +1958,9 @@ impl Controller {
 
     /// Esc: abandons a gizmo drag or a modal tool, putting everything back.
     pub fn cancel(&mut self, document: &mut Document) -> bool {
+        if self.end_fly(false) {
+            return true;
+        }
         self.typed = None;
         match self.gesture {
             Gesture::Gizmo { .. }

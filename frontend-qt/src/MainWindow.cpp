@@ -389,6 +389,20 @@ void MainWindow::buildMenus()
         viewpoint->addAction(tr("Orbit Around Se&lection"), this,
                              [this] { m_viewports->activeViewport()->centerOnSelection(); })
             ->setShortcut(QKeySequence(Qt::ALT | Qt::Key_F));
+        // Fly mode (ADR-0057): Blender's Shift+` (~ on layouts where that's the key), and
+        // Option+Shift+F as the Mac-native one, beside Option+F's orbit around the selection.
+        viewpoint->addAction(tr("F&ly"), this, [this] { m_viewports->activeViewport()->startFly(); })
+            ->setShortcuts({QKeySequence(Qt::SHIFT | Qt::Key_QuoteLeft), QKeySequence(Qt::Key_AsciiTilde),
+                            key(Qt::Key_F, Qt::AltModifier | Qt::ShiftModifier)});
+        for (int i = 0; i < 4; ++i)
+            connect(m_viewports->viewport(i), &ViewportWindow::flyingChanged, this, [this](bool flying) {
+                if (flying)
+                    statusBar()->showMessage(
+                        tr("Fly: W A S D to move, Q E down and up, the pointer to look, the wheel for speed, "
+                           "Shift faster, Option slower. Click or Return to keep, Esc to go back."));
+                else
+                    statusBar()->clearMessage();
+            });
         // How dragging orbits every view (ADR-0056), remembered between sessions as Blender's
         // Orbit Method preference: the turntable keeps +Y up, the arcball tumbles and rolls.
         auto* arcball = viewpoint->addAction(tr("Arc&ball Orbiting"), this, [this](bool on) {

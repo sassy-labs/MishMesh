@@ -128,6 +128,99 @@ void ViewportWindow::setArcball(bool arcball)
         (*m_viewport)->set_arcball(arcball);
 }
 
+void ViewportWindow::startFly()
+{
+    if (!m_viewport || m_flying || !(*m_viewport)->start_fly())
+        return;
+    m_flying = true;
+    requestActivate();
+    // The pointer only looks around: hidden, and kept in the view.
+    const QPoint centre = mapToGlobal(QRect(QPoint(), size()).center());
+    QCursor::setPos(screen(), centre);
+    m_flyPointer = centre;
+    setCursor(Qt::BlankCursor);
+    setMouseGrabEnabled(true);
+    emit flyingChanged(true);
+    scheduleRender();
+}
+
+void ViewportWindow::syncFlying()
+{
+    if (!m_flying || (m_viewport && (*m_viewport)->flying()))
+        return;
+    m_flying = false;
+    setMouseGrabEnabled(false);
+    unsetCursor();
+    emit flyingChanged(false);
+}
+
+void ViewportWindow::flyLook(const QPoint& global)
+{
+    const QPointF delta = QPointF(global - m_flyPointer) * devicePixelRatio();
+    m_flyPointer = global;
+    // Back to the middle before the pointer reaches the edge of the view (or the screen).
+    const QRect inner = QRect(QPoint(), size()).adjusted(width() / 4, height() / 4, -width() / 4, -height() / 4);
+    if (!inner.contains(mapFromGlobal(global))) {
+        m_flyPointer = mapToGlobal(QRect(QPoint(), size()).center());
+        QCursor::setPos(screen(), m_flyPointer);
+    }
+    if ((*m_viewport)->fly_look(float(delta.x()), float(delta.y())))
+        scheduleRender();
+}
+
+// Blender's fly keys: WASD or the arrows to move, Q and E down and up (or Page Down and Up),
+// Shift faster, Option/Alt slower.
+static std::uint8_t flyKeyBit(int key)
+{
+    switch (key) {
+    case Qt::Key_W:
+    case Qt::Key_Up:
+        return 1;
+    case Qt::Key_S:
+    case Qt::Key_Down:
+        return 2;
+    case Qt::Key_A:
+    case Qt::Key_Left:
+        return 4;
+    case Qt::Key_D:
+    case Qt::Key_Right:
+        return 8;
+    case Qt::Key_Q:
+    case Qt::Key_PageDown:
+        return 16;
+    case Qt::Key_E:
+    case Qt::Key_PageUp:
+        return 32;
+    case Qt::Key_Shift:
+        return 64;
+    case Qt::Key_Alt:
+        return 128;
+    default:
+        return 0;
+    }
+}
+
+bool ViewportWindow::flyKey(QKeyEvent* event, bool down)
+{
+    if (!m_flying || !m_viewport)
+        return false;
+    if (event->isAutoRepeat())
+        return true;
+    const int key = event->key();
+    if (down && (key == Qt::Key_Escape || key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space)) {
+        m_controller.edit([&](mishmesh::Document& document) {
+            return key == Qt::Key_Escape ? (*m_viewport)->cancel(document) : (*m_viewport)->confirm(document);
+        });
+        syncFlying();
+        scheduleRender();
+        return true;
+    }
+    if (const std::uint8_t bit = flyKeyBit(key); bit != 0 && (*m_viewport)->fly_key(bit, down))
+        scheduleRender();
+    // Every other key does nothing while flying.
+    return true;
+}
+
 void ViewportWindow::setSceneLights(bool on)
 {
     m_sceneLights = on;
@@ -361,6 +454,16 @@ void ViewportWindow::mousePressEvent(QMouseEvent* event)
     emit activated();
     if (!m_viewport)
         return;
+    // Flying: a click keeps the view, a right click puts it back.
+    if (m_flying) {
+        const bool keep = event->button() != Qt::RightButton;
+        m_controller.edit([&](mishmesh::Document& document) {
+            return keep ? (*m_viewport)->confirm(document) : (*m_viewport)->cancel(document);
+        });
+        syncFlying();
+        scheduleRender();
+        return;
+    }
     const QPointF p = pixelPosition(event->position());
     if (event->button() == Qt::LeftButton && (*m_viewport)->corner_button_at(float(p.x()), float(p.y()))) {
         emit cornerButtonClicked();
@@ -386,6 +489,10 @@ void ViewportWindow::mouseMoveEvent(QMouseEvent* event)
 {
     if (!m_viewport)
         return;
+    if (m_flying) {
+        flyLook(event->globalPosition().toPoint());
+        return;
+    }
     (*m_viewport)->set_modifiers(dragModifierBits(event->modifiers()));
     const QPointF p = pixelPosition(event->position());
     const bool redraw = m_controller.edit([&](mishmesh::Document& document) {
@@ -397,7 +504,7 @@ void ViewportWindow::mouseMoveEvent(QMouseEvent* event)
 
 void ViewportWindow::mouseReleaseEvent(QMouseEvent* event)
 {
-    if (!m_viewport)
+    if (!m_viewport || m_flying)
         return;
     const bool redraw = m_controller.edit([&](mishmesh::Document& document) {
         return (*m_viewport)->pointer_up(document, buttonCode(event->button()));
@@ -421,6 +528,8 @@ void ViewportWindow::wheelEvent(QWheelEvent* event)
 
 void ViewportWindow::keyReleaseEvent(QKeyEvent* event)
 {
+    if (flyKey(event, false))
+        return;
     if (m_viewport)
         (*m_viewport)->set_modifiers(dragModifierBits(event->modifiers()));
     QWindow::keyReleaseEvent(event);
@@ -447,6 +556,8 @@ static bool typesValue(const QKeyEvent* event)
 
 void ViewportWindow::keyPressEvent(QKeyEvent* event)
 {
+    if (flyKey(event, true))
+        return;
     if (m_viewport)
         (*m_viewport)->set_modifiers(dragModifierBits(event->modifiers()));
     if (toolRunning() && typesValue(event)) {
@@ -500,7 +611,8 @@ bool ViewportWindow::event(QEvent* event)
     switch (event->type()) {
     // While a tool runs, its typed value takes the keys menu shortcuts would (E, I, Backspace).
     case QEvent::ShortcutOverride:
-        if (toolRunning() && typesValue(static_cast<QKeyEvent*>(event))) {
+        // Flying takes every key (E, Q and Shift+A are menu shortcuts otherwise).
+        if (m_flying || (toolRunning() && typesValue(static_cast<QKeyEvent*>(event)))) {
             event->accept();
             return true;
         }
@@ -508,6 +620,14 @@ bool ViewportWindow::event(QEvent* event)
     case QEvent::UpdateRequest:
         renderNow();
         return true;
+    // Switching away while flying keeps the view where it got to.
+    case QEvent::FocusOut:
+        if (m_flying && m_viewport) {
+            m_controller.edit([&](mishmesh::Document& document) { return (*m_viewport)->confirm(document); });
+            syncFlying();
+            scheduleRender();
+        }
+        break;
     case QEvent::Leave:
         if (m_viewport && (*m_viewport)->pointer_leave())
             scheduleRender();

@@ -62,6 +62,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0054](0054-proportional-editing.md) | Proportional editing | **Accepted** | — |
 | [0055](0055-soft-selection.md) | Soft selection | **Accepted** | — |
 | [0056](0056-arcball-orbiting.md) | Arcball orbiting | **Accepted** | — |
+| [0057](0057-fly-mode.md) | Fly mode | Proposed | — |
 
 ## Template
 

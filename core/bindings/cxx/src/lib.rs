@@ -580,6 +580,15 @@ mod ffi {
         fn view_from(self: &mut Viewport, name: &str, animate: bool) -> bool;
         /// Whether the view is turning and needs more frames.
         fn animating(self: &Viewport) -> bool;
+        /// Starts fly mode (ADR-0057); returns whether it started (redraw). Return, Esc and the
+        /// wheel end it or set its speed through `confirm`, `cancel` and `wheel`.
+        fn start_fly(self: &mut Viewport) -> bool;
+        fn flying(self: &Viewport) -> bool;
+        /// A fly key going down or up: 1 forwards, 2 back, 4 left, 8 right, 16 down, 32 up,
+        /// 64 faster (Shift), 128 slower (Option/Alt). Returns whether flying took it.
+        fn fly_key(self: &mut Viewport, key: u8, down: bool) -> bool;
+        /// The pointer moving while flying, in pixels: looks around.
+        fn fly_look(self: &mut Viewport, dx: f32, dy: f32) -> bool;
         /// The camera node the view looks through, packed; 0 if none.
         fn looking_through(self: &Viewport) -> u64;
         /// Looks through a camera node's camera (0 stops) until the view is navigated. Returns
@@ -1126,6 +1135,22 @@ impl Viewport {
 
     fn animating(&self) -> bool {
         self.0.animating()
+    }
+
+    fn start_fly(&mut self) -> bool {
+        self.0.start_fly()
+    }
+
+    fn flying(&self) -> bool {
+        self.0.flying()
+    }
+
+    fn fly_key(&mut self, key: u8, down: bool) -> bool {
+        self.0.fly_key(key, down)
+    }
+
+    fn fly_look(&mut self, dx: f32, dy: f32) -> bool {
+        self.0.fly_look(dx, dy)
     }
 
     fn looking_through(&self) -> u64 {

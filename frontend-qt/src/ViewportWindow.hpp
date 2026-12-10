@@ -41,6 +41,11 @@ public:
     bool isArcball() const { return m_arcball; }
     void setArcball(bool arcball);
 
+    // Fly mode (ADR-0057): WASD and the pointer move the view until a click or Return keeps it,
+    // or Esc puts it back.
+    void startFly();
+    bool isFlying() const { return m_flying; }
+
     // What lights the scene: the document's punctual lights and the studio environment.
     bool sceneLights() const { return m_sceneLights; }
     void setSceneLights(bool on);
@@ -104,6 +109,11 @@ public:
     // Whether a modal tool with a value runs (bevel, inset, extrude, loop cut), which takes typed
     // keys (ADR-0049).
     bool toolRunning() const;
+    // Fly mode's key or mouse handling; returns whether flying took the event.
+    bool flyKey(QKeyEvent* event, bool down);
+    void flyLook(const QPoint& global);
+    // After an event that may have ended fly mode: gives back the pointer if it did.
+    void syncFlying();
     // Starts command `id`'s modal tool (such as inset) at the mouse pointer. Returns whether it
     // started; if not, the command should run as usual.
     bool startTool(const QString& id);
@@ -117,6 +127,8 @@ signals:
     void viewMenuRequested(const QPoint& global);
     // The corner button was clicked.
     void cornerButtonClicked();
+    // Fly mode started or ended.
+    void flyingChanged(bool flying);
 
 protected:
     void exposeEvent(QExposeEvent* event) override;
@@ -148,6 +160,9 @@ private:
     GizmoMode m_gizmoMode = Move;
     bool m_gridVisible = true;
     bool m_arcball = false;
+    bool m_flying = false;
+    // Fly mode: where the pointer last was, globally, for how far it moved.
+    QPoint m_flyPointer;
     bool m_sceneLights = true;
     bool m_wireframe = false;
     bool m_wireframeOnly = false;

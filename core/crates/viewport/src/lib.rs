@@ -18,6 +18,7 @@ mod colliders;
 mod deform;
 mod edit;
 mod environment;
+mod fly;
 mod gizmo;
 mod handles;
 mod hud;
@@ -47,6 +48,7 @@ use wgpu::rwh;
 
 pub use camera::{AxisView, OrbitCamera};
 use environment::Environment;
+pub use fly::keys as fly_keys;
 pub use gizmo::{GizmoHandle, GizmoMode};
 use input::Controller;
 pub use input::{Orientation, ToolValue};
@@ -321,6 +323,7 @@ impl Gpu {
             corner_hot: false,
             uv: Default::default(),
             uv_painter: None,
+            fly_clock: None,
         })
     }
 
@@ -361,6 +364,7 @@ impl Gpu {
             corner_hot: false,
             uv: Default::default(),
             uv_painter: None,
+            fly_clock: None,
         }
     }
 
@@ -823,6 +827,8 @@ pub struct Viewport {
     corner_hot: bool,
     /// The UV editor, while the view is one (ADR-0023), and what draws it.
     uv: uvview::UvView,
+    /// When the last frame moved the view in fly mode, for how far the next moves it.
+    fly_clock: Option<std::time::Instant>,
     uv_painter: Option<uvview::Painter>,
 }
 
@@ -1294,9 +1300,30 @@ impl Viewport {
         }
     }
 
-    /// Whether the view is turning and needs more frames.
+    /// Whether the view is turning or flying and needs more frames.
     pub fn animating(&self) -> bool {
-        self.controller.turn.is_some()
+        self.controller.turn.is_some() || self.controller.fly_moving()
+    }
+
+    /// Starts fly mode (ADR-0057). Returns whether it started (redraw).
+    pub fn start_fly(&mut self) -> bool {
+        self.fly_clock = None;
+        !self.uv.on && self.controller.start_fly()
+    }
+
+    pub fn flying(&self) -> bool {
+        self.controller.flying()
+    }
+
+    /// A fly key ([`fly_keys`]) going down or up. Returns whether flying took it (redraw).
+    pub fn fly_key(&mut self, key: u8, down: bool) -> bool {
+        self.controller.fly_key(key, down)
+    }
+
+    /// The pointer moving `dx`, `dy` pixels while flying: looks around. Returns whether flying
+    /// took it.
+    pub fn fly_look(&mut self, dx: f32, dy: f32) -> bool {
+        self.controller.fly_look(dx, dy)
     }
 
     /// The camera node the view looks through, if any.
@@ -1704,6 +1731,18 @@ impl Viewport {
             return;
         }
         self.controller.step_turn();
+        // Flying keys held: as far as the time since the last frame, at most a twentieth of a
+        // second's worth (after a stall), and a sixtieth on the first.
+        if self.controller.fly_moving() {
+            let now = std::time::Instant::now();
+            let seconds = self
+                .fly_clock
+                .map_or(1.0 / 60.0, |last| (now - last).as_secs_f32().min(0.05));
+            self.fly_clock = Some(now);
+            self.controller.fly_step(seconds);
+        } else {
+            self.fly_clock = None;
+        }
         // Looking through a camera: the view follows it (its animation, edits to it).
         let mut camera_frame = None;
         if let Some(node) = self.controller.through {
