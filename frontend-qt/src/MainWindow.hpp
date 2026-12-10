@@ -27,6 +27,9 @@ public:
     explicit MainWindow(const mishmesh::Gpu* gpu, QWidget* parent = nullptr, bool python = true);
 
     void openFile(const QString& path);
+    /// Opens `path` as File → Open does, asking first to save unsaved changes: for files the
+    /// system asks the app to open (from Finder).
+    void openFileAsked(const QString& path);
     // For screenshots from scripts: selects the first node named `node` (if given), shows the
     // first row of `assetTable` in the properties panel, and the bottom panel's view named
     // `bottomView` (Timeline, Assets, Python).

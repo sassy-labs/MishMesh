@@ -4,15 +4,56 @@
 #include "ViewportWindow.hpp"
 
 #include <QApplication>
+#include <QFileOpenEvent>
 #include <QIcon>
 #include <QTimer>
 #include <QtLogging>
 
 #include <optional>
+#include <utility>
+
+namespace {
+
+/// Hands files macOS asks the app to open (double-clicked in Finder, Open With, dropped on the
+/// Dock icon) to the window, once there is one; files asked for before that wait.
+class OpenFiles : public QObject {
+public:
+    using QObject::QObject;
+
+    void attach(MainWindow* window)
+    {
+        m_window = window;
+        for (const QString& path : std::exchange(m_waiting, {}))
+            m_window->openFileAsked(path);
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() != QEvent::FileOpen)
+            return QObject::eventFilter(watched, event);
+        const QString path = static_cast<QFileOpenEvent*>(event)->file();
+        if (path.isEmpty())
+            return false;
+        if (m_window)
+            m_window->openFileAsked(path);
+        else
+            m_waiting.append(path);
+        return true;
+    }
+
+private:
+    MainWindow* m_window = nullptr;
+    QStringList m_waiting;
+};
+
+} // namespace
 
 int main(int argc, char* argv[])
 {
     QApplication app(argc, argv);
+    OpenFiles openFiles;
+    app.installEventFilter(&openFiles);
     QApplication::setApplicationName(QStringLiteral("MishMesh"));
     QApplication::setOrganizationName(QStringLiteral("MishMesh"));
     QApplication::setApplicationVersion(QStringLiteral(MISHMESH_VERSION));
@@ -33,6 +74,7 @@ int main(int argc, char* argv[])
 
     MainWindow window(gpu ? &**gpu : nullptr);
     window.show();
+    openFiles.attach(&window);
     // `MishMesh path/to/file.glb` opens the file.
     if (const QStringList arguments = QApplication::arguments(); arguments.size() > 1)
         window.openFile(arguments.at(1));

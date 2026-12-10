@@ -1580,6 +1580,12 @@ void MainWindow::openFile(const QString& path)
     m_controller->open(path);
 }
 
+void MainWindow::openFileAsked(const QString& path)
+{
+    if (maybeSave())
+        m_controller->open(path);
+}
+
 bool MainWindow::saveAs()
 {
     QString path = QFileDialog::getSaveFileName(this, tr("Save glTF"), m_controller->path(), FileFilter);

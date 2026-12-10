@@ -208,6 +208,10 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    *2026-12-10 (ADR-0061, Proposed): its colliders name meshes (`geometry.mesh`), which
    MishMesh read as nothing; its spiral is a kinematic body moving at its velocity. The marbles
    now roll and are lifted, but slip back down the spiral partway; that's left to tune.*
+   It also didn't open from Finder: the app ignored the open requests macOS sends.
+   *2026-12-10: MishMesh now declares glTF and GLB documents, so Open With lists it and
+   double-clicking can use it, and opens what Finder or the Dock hands it (asking first to
+   save unsaved changes).*
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);

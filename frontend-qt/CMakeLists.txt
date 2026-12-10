@@ -155,6 +155,9 @@ set_target_properties(mishmesh-qt PROPERTIES
     MACOSX_BUNDLE ON
     MACOSX_BUNDLE_ICON_FILE MishMesh.icns
     MACOSX_BUNDLE_BUNDLE_NAME MishMesh
+    MACOSX_BUNDLE_GUI_IDENTIFIER com.mob.mishmesh-qt
+    # Qt's template, plus the glTF document types (opening files from Finder).
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/resources/Info.plist.in
     WIN32_EXECUTABLE ON
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
     MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
