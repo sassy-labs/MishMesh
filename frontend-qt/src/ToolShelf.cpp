@@ -8,6 +8,7 @@
 #include <QMargins>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
 
@@ -115,8 +116,10 @@ bool ToolShelf::eventFilter(QObject* watched, QEvent* event)
     case QEvent::Show:
     case QEvent::Hide:
     case QEvent::WindowStateChange:
+        // Once the main window is shown and key: showing a window of ours while it's still
+        // opening leaves it inactive, with an empty menu bar until the first click.
         if (watched == m_window || watched == m_anchor)
-            follow();
+            QTimer::singleShot(0, this, &ToolShelf::follow);
         break;
     default:
         break;
