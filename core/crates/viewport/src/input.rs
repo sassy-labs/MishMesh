@@ -275,6 +275,13 @@ pub(crate) struct Controller {
     paint_radius: f32,
     /// Fly mode, while it's on (ADR-0057).
     pub fly: Option<crate::fly::Fly>,
+    /// How far the view has moved along with a move gizmo drag so far (ADR-0058).
+    carried: Vec3,
+    /// While Option/Alt carries the view: the drag's move less `carried` before it was
+    /// pressed, so the view follows from there without jumping.
+    carry_anchor: Option<Vec3>,
+    /// The move drag's move at the last pointer move.
+    last_move: Vec3,
 }
 
 /// A running tool's value, as the viewport shows it by the pointer (ADR-0049).
@@ -329,6 +336,9 @@ impl Default for Controller {
             typed: None,
             paint_radius: 25.0,
             fly: None,
+            carried: Vec3::ZERO,
+            carry_anchor: None,
+            last_move: Vec3::ZERO,
         }
     }
 }
@@ -1057,6 +1067,16 @@ impl Controller {
         !amounts.is_empty() && document.set_soft_amounts(&amounts)
     }
 
+    /// Ends carrying the view along with a drag, keeping where it went or going back.
+    fn end_carry(&mut self, keep: bool) {
+        if !keep {
+            self.camera.target -= self.carried;
+        }
+        self.carried = Vec3::ZERO;
+        self.carry_anchor = None;
+        self.last_move = Vec3::ZERO;
+    }
+
     /// Whether no drag or modal tool is running.
     pub(crate) fn idle(&self) -> bool {
         matches!(self.gesture, Gesture::Idle)
@@ -1684,11 +1704,32 @@ impl Controller {
             Gesture::Gizmo { .. } | Gesture::Elements { .. } if self.typed.is_some() => true,
             Gesture::Gizmo { drag, .. } | Gesture::Elements { drag, .. } => {
                 self.hot = Some(drag.handle);
-                let view = View::new(&self.camera, size);
+                // The drag sees the view as it was before carrying it along, so the pointer
+                // keeps moving the object as far as before.
+                let mut uncarried = self.camera;
+                uncarried.target -= self.carried;
+                let view = View::new(&uncarried, size);
                 let Some(change) = drag.update(&view, pointer) else {
                     return false;
                 };
                 let change = refine(drag, &view, change);
+                // Option/Alt held: the view moves along with the move (ADR-0058).
+                match change {
+                    GizmoChange::Translate(delta) if self.modifiers.alt => {
+                        let anchor = *self
+                            .carry_anchor
+                            .get_or_insert(self.last_move - self.carried);
+                        let carried = delta - anchor;
+                        self.camera.target += carried - self.carried;
+                        self.carried = carried;
+                        self.last_move = delta;
+                    }
+                    GizmoChange::Translate(delta) => {
+                        self.carry_anchor = None;
+                        self.last_move = delta;
+                    }
+                    _ => self.carry_anchor = None,
+                }
                 self.apply_gizmo_change(document, change)
             }
             // The value is typed; only its readout follows the pointer.
@@ -1858,6 +1899,8 @@ impl Controller {
                 true
             }
             Gesture::Gizmo { .. } | Gesture::Elements { .. } if button == Button::Left => {
+                // The view stays where it was carried to.
+                self.end_carry(true);
                 let operation = self.gizmo_operation();
                 let resized = match &self.gesture {
                     Gesture::Elements {
@@ -1961,6 +2004,8 @@ impl Controller {
         if self.end_fly(false) {
             return true;
         }
+        // An abandoned move takes the view back too.
+        self.end_carry(false);
         self.typed = None;
         match self.gesture {
             Gesture::Gizmo { .. }
@@ -2225,6 +2270,59 @@ mod tests {
         assert_ne!(controller.camera.yaw, yaw);
         assert!(document.selection().is_empty(), "a drag isn't a click");
         assert!(document.store().contains(node));
+    }
+
+    #[test]
+    fn option_during_a_move_carries_the_view_along() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        let camera = controller.camera;
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        // Pixels along the X arrow, 0.5 apart, as the view first was.
+        let along = |step: f32| screen(&controller, Vec3::X * (gizmo.size * 0.9 + step * 0.5));
+        let pixels: Vec<Vec2> = (0..=6).map(|step| along(step as f32)).collect();
+        let translation =
+            |document: &Document| document.store().get(Node::TRANSLATION, node).unwrap()[0];
+
+        controller.pointer_down(&mut document, SIZE, pixels[0], Button::Left, NONE);
+        controller.pointer_move(&mut document, SIZE, pixels[2]);
+        assert!((translation(&document) - 1.0).abs() < 1e-3);
+        assert_eq!(controller.camera, camera);
+        // Option held from here: the node goes on following the pointer as before, and the view
+        // moves as far, so the node stays put on screen.
+        controller.modifiers = Modifiers { alt: true, ..NONE };
+        controller.pointer_move(&mut document, SIZE, pixels[3]);
+        controller.pointer_move(&mut document, SIZE, pixels[4]);
+        assert!((translation(&document) - 2.0).abs() < 1e-3);
+        assert!(
+            controller.camera.target.distance(camera.target + Vec3::X) < 1e-3,
+            "{}",
+            controller.camera.target
+        );
+        // Let go of Option: the view stays, the node moves on.
+        controller.modifiers = NONE;
+        controller.pointer_move(&mut document, SIZE, pixels[6]);
+        assert!((translation(&document) - 3.0).abs() < 1e-3);
+        assert!(controller.camera.target.distance(camera.target + Vec3::X) < 1e-3);
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert!(controller.camera.target.distance(camera.target + Vec3::X) < 1e-3);
+
+        // Esc takes the view back with the node.
+        let camera = controller.camera;
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        let start = screen(&controller, gizmo.origin + Vec3::X * gizmo.size * 0.9);
+        let further = screen(
+            &controller,
+            gizmo.origin + Vec3::X * (gizmo.size * 0.9 + 1.0),
+        );
+        controller.pointer_down(&mut document, SIZE, start, Button::Left, NONE);
+        controller.modifiers = Modifiers { alt: true, ..NONE };
+        controller.pointer_move(&mut document, SIZE, further);
+        assert_ne!(controller.camera, camera);
+        assert!(controller.cancel(&mut document));
+        controller.modifiers = NONE;
+        assert_eq!(controller.camera, camera);
+        assert!((translation(&document) - 3.0).abs() < 1e-3);
     }
 
     #[test]

@@ -182,6 +182,7 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
 ## Requests, 2026-12-10
 
 1. **Carrying the view along** (request 3 above): the view moves with an object being dragged.
+   *2026-12-10 (ADR-0058, Proposed): hold Option/Alt during a move drag.*
 2. **Clicking the navigation cube's facing side** turns to the opposite side: from the front,
    clicking Front looks from the back; the same for the other axes.
 3. **The orbit method as a menu choice**: Turntable (the default) or Arcball.
