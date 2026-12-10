@@ -185,6 +185,7 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    *2026-12-10 (ADR-0058, Proposed): hold Option/Alt during a move drag.*
 2. **Clicking the navigation cube's facing side** turns to the opposite side: from the front,
    clicking Front looks from the back; the same for the other axes.
+   *2026-12-10: done; faces and axis ends both.*
 3. **The orbit method as a menu choice**: Turntable (the default) or Arcball.
 4. **Sharp dropdown arrows** on high-resolution screens, without the dark shapes beside them.
 5. **Grid levels that fade gradually** when zooming out, rather than switching.

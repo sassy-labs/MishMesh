@@ -1972,6 +1972,12 @@ impl Controller {
                 }
                 match self.nav_cube(size).view_at(start) {
                     Some(view) => {
+                        // Clicking the side already looked from turns round to the other one.
+                        let view = if self.turn.is_none() && self.camera.axis_view() == Some(view) {
+                            view.opposite()
+                        } else {
+                            view
+                        };
                         self.turn_to(view);
                         true
                     }
@@ -2270,6 +2276,35 @@ mod tests {
         assert_ne!(controller.camera.yaw, yaw);
         assert!(document.selection().is_empty(), "a drag isn't a click");
         assert!(document.store().contains(node));
+    }
+
+    #[test]
+    fn clicking_the_cube_side_looked_from_turns_to_the_other_side() {
+        let (mut document, mut controller, _) = setup();
+        for view in AxisView::ALL {
+            controller.camera.look_from(view);
+            let cube = controller.nav_cube(SIZE);
+            // Just off the axis ball that may sit in the middle.
+            let on_face = cube.centre + Vec2::new(0.6, 0.6) * cube.half;
+            controller.pointer_down(&mut document, SIZE, on_face, Button::Left, NONE);
+            controller.pointer_up(&mut document, SIZE, Button::Left);
+            while controller.step_turn() {}
+            assert_eq!(
+                controller.camera.axis_view(),
+                Some(view.opposite()),
+                "{view:?}"
+            );
+        }
+        // Another side still turns to that side.
+        controller.camera.look_from(AxisView::Front);
+        controller.camera.yaw += 0.3;
+        let cube = controller.nav_cube(SIZE);
+        let on_face = cube.centre + Vec2::new(0.6, 0.6) * cube.half;
+        let view = cube.view_at(on_face).unwrap();
+        controller.pointer_down(&mut document, SIZE, on_face, Button::Left, NONE);
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        while controller.step_turn() {}
+        assert_eq!(controller.camera.axis_view(), Some(view));
     }
 
     #[test]

@@ -93,6 +93,18 @@ impl AxisView {
         }
     }
 
+    /// The view from the other side.
+    pub fn opposite(self) -> Self {
+        match self {
+            AxisView::Front => AxisView::Back,
+            AxisView::Back => AxisView::Front,
+            AxisView::Right => AxisView::Left,
+            AxisView::Left => AxisView::Right,
+            AxisView::Top => AxisView::Bottom,
+            AxisView::Bottom => AxisView::Top,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             AxisView::Front => "Front",

@@ -39,9 +39,9 @@ const AXES: [(AxisView, &str); 3] = [
 
 /// The cube as one view shows it.
 pub(crate) struct NavCube {
-    centre: Vec2,
+    pub(crate) centre: Vec2,
     /// Half an edge, in pixels.
-    half: f32,
+    pub(crate) half: f32,
     /// World to view directions.
     rotation: Mat3,
 }
