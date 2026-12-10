@@ -38,6 +38,10 @@
 //! adding to it with Shift, taking from it with Ctrl/Cmd. Paint select (C) runs until Esc, a
 //! right click or Return: a circle follows the pointer, dragging selects what it passes over
 //! (Ctrl/Cmd deselects), and the wheel sizes it. Only what nothing hides is taken.
+//!
+//! With proportional editing on (O, ADR-0054), a gizmo drag in edit mode takes the points around
+//! the selection along, less the further they are; a circle shows the radius, and the wheel
+//! sizes it while the button is held.
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use mishmesh_document::Node;
@@ -55,6 +59,31 @@ use crate::{Button, Modifiers};
 
 /// Pixels a press may move and still count as a click.
 const CLICK_SLOP: f32 = 4.0;
+
+/// Proportional editing during an edit-mode gizmo drag (ADR-0054).
+#[derive(Clone, Debug)]
+struct Proportional {
+    /// Every point of the edited mesh, with its world position when the drag started and
+    /// whether it's selected.
+    points: Vec<(u32, Vec3, bool)>,
+    /// In world units.
+    radius: f32,
+    falloff: mishmesh_runtime::proportional::Falloff,
+    /// Whether the wheel changed the radius during the drag.
+    resized: bool,
+}
+
+impl Proportional {
+    /// The points the radius takes along, with their start positions, and how much each moves.
+    fn moving(&self) -> (Vec<(u32, Vec3)>, Vec<f32>) {
+        let at: std::collections::HashMap<u32, Vec3> =
+            self.points.iter().map(|&(p, at, _)| (p, at)).collect();
+        mishmesh_runtime::proportional::weights_at(&self.points, self.radius, self.falloff)
+            .into_iter()
+            .map(|(p, weight)| ((p, at[&p]), weight))
+            .unzip()
+    }
+}
 
 // There's one gesture per viewport, so the size of the gizmo variant doesn't matter.
 #[allow(clippy::large_enum_variant)]
@@ -103,8 +132,13 @@ enum Gesture {
         origin: Vec3,
         /// World to the mesh's space.
         to_mesh: Mat4,
-        /// The selected points and their world positions when the drag started.
+        /// The points that move and their world positions when the drag started: the selected
+        /// ones, and with proportional editing those around them.
         start: Vec<(u32, Vec3)>,
+        /// How much of the change each of `start` gets (1 for selected points).
+        weights: Vec<f32>,
+        /// Proportional editing's points and setting, if it's on (ADR-0054).
+        proportional: Option<Box<Proportional>>,
         /// The change made so far, if any.
         change: Option<GizmoChange>,
     },
@@ -703,9 +737,37 @@ impl Controller {
         }
     }
 
-    /// Wheel steps while a tool runs: loop cut's number of cuts. Returns whether a tool took them
+    /// Wheel steps while a tool runs: loop cut's number of cuts, paint select's circle, or
+    /// proportional editing's radius during a gizmo drag. Returns whether a tool took them
     /// (instead of the camera zooming).
-    pub fn wheel(&mut self, steps: f32) -> bool {
+    pub fn wheel(&mut self, document: &mut Document, steps: f32) -> bool {
+        // Proportional editing's radius, during a gizmo drag (ADR-0054): the points it takes
+        // along are worked out again, and the change applied to them.
+        if let Gesture::Elements {
+            proportional: Some(proportional),
+            start,
+            weights,
+            to_mesh,
+            change,
+            ..
+        } = &mut self.gesture
+        {
+            proportional.radius = (proportional.radius * 1.1f32.powf(steps)).clamp(1e-4, 1e6);
+            proportional.resized = true;
+            // The points that moved go back to where they started, then the change is applied
+            // to those the new radius takes.
+            let returned: Vec<(u32, [f32; 3])> = start
+                .iter()
+                .map(|&(p, at)| (p, to_mesh.transform_point3(at).to_array()))
+                .collect();
+            (*start, *weights) = proportional.moving();
+            let change = *change;
+            document.move_points(&returned);
+            if let Some(change) = change {
+                self.apply_gizmo_change(document, change);
+            }
+            return true;
+        }
         // Paint select's circle grows and shrinks.
         if let Gesture::PaintSelect { .. } = self.gesture {
             self.paint_radius = (self.paint_radius * 1.1f32.powf(steps)).clamp(4.0, 500.0);
@@ -764,19 +826,26 @@ impl Controller {
                 origin,
                 to_mesh,
                 start,
+                weights,
                 change: made,
+                ..
             } => {
+                use mishmesh_runtime::proportional::{partial_rotation, partial_scale};
                 *made = Some(change);
                 let origin = *origin;
                 let axes = drag.axes();
                 let moved: Vec<(u32, [f32; 3])> = start
                     .iter()
-                    .map(|&(point, at)| {
+                    .zip(weights.iter())
+                    .map(|(&(point, at), &weight)| {
                         let at = match change {
-                            GizmoChange::Translate(delta) => at + delta,
-                            GizmoChange::Rotate(rotation) => origin + rotation * (at - origin),
+                            GizmoChange::Translate(delta) => at + delta * weight,
+                            GizmoChange::Rotate(rotation) => {
+                                origin + partial_rotation(rotation, weight) * (at - origin)
+                            }
                             // Along the gizmo's axes, which needn't be the world's.
                             GizmoChange::Scale(factors) => {
+                                let factors = partial_scale(factors, weight);
                                 let offset = at - origin;
                                 origin
                                     + axes
@@ -813,11 +882,38 @@ impl Controller {
         else {
             return None;
         };
-        Some(match *change {
+        let (id, mut args) = match *change {
             GizmoChange::Translate(delta) => ("transform.move", move_args(delta)),
             GizmoChange::Rotate(rotation) => ("transform.rotate", rotate_args(rotation)),
             GizmoChange::Scale(factors) => ("transform.scale", scale_args(factors, drag.axes())),
-        })
+        };
+        if let Gesture::Elements {
+            proportional: Some(proportional),
+            ..
+        } = &self.gesture
+        {
+            args["proportional"] = json!({
+                "radius": proportional.radius,
+                "falloff": proportional.falloff.name(),
+            });
+        }
+        Some((id, args))
+    }
+
+    /// Proportional editing's circle while a gizmo drag uses it (ADR-0054): its centre and
+    /// radius in pixels.
+    pub(crate) fn proportional_circle(&self, size: Vec2) -> Option<(Vec2, f32)> {
+        let Gesture::Elements {
+            origin,
+            proportional: Some(proportional),
+            ..
+        } = &self.gesture
+        else {
+            return None;
+        };
+        let view = View::new(&self.camera, size);
+        let centre = view.project(*origin)?;
+        Some((centre, proportional.radius / view.pixel_size(*origin)))
     }
 
     /// The selection area box or paint select shows, in pixels, while one runs (ADR-0051).
@@ -1289,20 +1385,34 @@ impl Controller {
         if let Some(state) = document.edit_mode() {
             let editable = document.editable()?;
             let world = scene::world_matrix(document.store(), state.node);
-            let start = editable
-                .form
-                .selected_points()
-                .into_iter()
-                .map(|p| {
-                    let position = Vec3::from_array(editable.form.position(p));
-                    (p, world.transform_point3(position))
+            let setting = mishmesh_runtime::proportional::state(document.store());
+            let proportional = setting.enabled.then(|| {
+                Box::new(Proportional {
+                    points: mishmesh_runtime::proportional::points_of(&editable.form, world),
+                    radius: setting.radius,
+                    falloff: setting.falloff,
+                    resized: false,
                 })
-                .collect();
+            });
+            let (start, weights) = match &proportional {
+                Some(proportional) => proportional.moving(),
+                None => editable
+                    .form
+                    .selected_points()
+                    .into_iter()
+                    .map(|p| {
+                        let position = Vec3::from_array(editable.form.position(p));
+                        ((p, world.transform_point3(position)), 1.0)
+                    })
+                    .unzip(),
+            };
             return Some(Gesture::Elements {
                 drag,
                 origin: gizmo.origin,
                 to_mesh: world.inverse(),
                 start,
+                weights,
+                proportional,
                 change: None,
             });
         }
@@ -1646,9 +1756,20 @@ impl Controller {
             }
             Gesture::Gizmo { .. } | Gesture::Elements { .. } if button == Button::Left => {
                 let operation = self.gizmo_operation();
+                let resized = match &self.gesture {
+                    Gesture::Elements {
+                        proportional: Some(proportional),
+                        ..
+                    } if proportional.resized => Some(proportional.radius),
+                    _ => None,
+                };
                 self.gesture = Gesture::Idle;
                 self.typed = None;
                 document.end_interaction();
+                // The radius the wheel set stays for the next drag.
+                if let Some(radius) = resized {
+                    let _ = document.run("proportional.set", &json!({ "radius": radius }));
+                }
                 if let Some((id, args)) = operation {
                     document.remember_operation(id, &args);
                 }
@@ -2112,7 +2233,7 @@ mod tests {
         assert_eq!(document.undo_label(), Some("Select"));
         // The wheel sizes the circle; the tool runs until Esc.
         let before = controller.paint_radius;
-        assert!(controller.wheel(2.0));
+        assert!(controller.wheel(&mut document, 2.0));
         assert!(controller.paint_radius > before);
         assert!(controller.selection_region().is_some());
         assert!(controller.cancel(&mut document));
@@ -2190,6 +2311,65 @@ mod tests {
         // Empty space clears the selection.
         click(&mut document, &mut controller, Vec2::new(5.0, 5.0), NONE);
         assert!(!form(&document).has_selection());
+    }
+
+    #[test]
+    fn proportional_editing_takes_the_points_around_along_and_the_wheel_sizes_it() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        document.run("mesh.edit", &json!({})).unwrap();
+        document.run("mesh.proportional", &json!({})).unwrap();
+        document
+            .run(
+                "proportional.set",
+                &json!({"radius": 4.0, "falloff": "linear"}),
+            )
+            .unwrap();
+        let form = |document: &Document| document.editable().unwrap().form.clone();
+        let x_of = |document: &Document, p: [f32; 3]| {
+            let f = form(document);
+            let point = f.points().find(|&q| f.position(q) == p).unwrap();
+            move |document: &Document| form(document).position(point)[0]
+        };
+        let corner = screen(&controller, Vec3::new(1.0, 1.0, 0.0));
+        click(&mut document, &mut controller, corner, NONE);
+        let (near, far) = (
+            x_of(&document, [1.0, -1.0, 0.0]),
+            x_of(&document, [-1.0, -1.0, 0.0]),
+        );
+
+        // Moving the corner 0.5 along X takes the corner 2 away half as far (linear over 4), and
+        // the one 2.83 away less; a circle shows the radius.
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        let handle = screen(&controller, gizmo.origin + Vec3::X * gizmo.size * 0.9);
+        controller.pointer_down(&mut document, SIZE, handle, Button::Left, NONE);
+        controller.type_value(&mut document, SIZE, "0.5", false);
+        assert!((near(&document) - 1.25).abs() < 1e-4, "{}", near(&document));
+        let expected = -1.0 + 0.5 * (1.0 - 8f32.sqrt() / 4.0);
+        assert!(
+            (far(&document) - expected).abs() < 1e-4,
+            "{}",
+            far(&document)
+        );
+        assert!(controller.proportional_circle(SIZE).is_some());
+
+        // Shrinking it below 2 with the wheel leaves the others where they were.
+        assert!(controller.wheel(&mut document, -8.0));
+        assert!((near(&document) - 1.0).abs() < 1e-5);
+        assert!((far(&document) + 1.0).abs() < 1e-5);
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert!(controller.proportional_circle(SIZE).is_none());
+
+        // The radius stays, and the move remembers it to adjust.
+        let radius = 4.0 * 1.1f32.powf(-8.0);
+        let state = mishmesh_runtime::proportional::state(document.store());
+        assert!((state.radius - radius).abs() < 1e-4);
+        let last = document.last_operation().unwrap();
+        assert_eq!(last.id, "transform.move");
+        document
+            .adjust_last(&json!({"proportional": {"radius": 4.0, "falloff": "linear"}}))
+            .unwrap();
+        assert!((near(&document) - 1.25).abs() < 1e-4, "{}", near(&document));
     }
 
     #[test]
@@ -2333,7 +2513,10 @@ mod tests {
         let (mut document, mut controller, node) = setup();
         document.select(&[node], SelectMode::Replace);
         document.run("mesh.edit", &json!({})).unwrap();
-        assert!(!controller.wheel(1.0), "no tool: the wheel zooms");
+        assert!(
+            !controller.wheel(&mut document, 1.0),
+            "no tool: the wheel zooms"
+        );
         let right_edge = screen(&controller, Vec3::new(1.0, 0.0, 0.0));
         let empty = Vec2::new(5.0, 5.0);
 
@@ -2362,14 +2545,14 @@ mod tests {
             "one cut across the quad"
         );
         // The wheel adds cuts, a notch at a time or in trackpad fractions.
-        assert!(controller.wheel(1.0));
-        controller.wheel(0.5);
+        assert!(controller.wheel(&mut document, 1.0));
+        controller.wheel(&mut document, 0.5);
         assert_eq!(triangles(&controller, &document), 2);
-        controller.wheel(0.5);
+        controller.wheel(&mut document, 0.5);
         assert_eq!(triangles(&controller, &document), 3);
-        controller.wheel(-10.0);
+        controller.wheel(&mut document, -10.0);
         assert_eq!(triangles(&controller, &document), 1, "at least one");
-        controller.wheel(1.0);
+        controller.wheel(&mut document, 1.0);
 
         assert!(controller.pointer_down(&mut document, SIZE, right_edge, Button::Left, NONE));
         controller.pointer_up(&mut document, SIZE, Button::Left);

@@ -170,6 +170,8 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
 7. **Proportional editing** (O): moves, rotations and scales fall off around the selection.
    Comes with soft selection, where each point has a selected amount from 0 to 1 that
    selection painting (4) can paint and the falloff starts from.
+   *2026-12-10 (ADR-0054, Proposed): O in edit mode; gizmo drags take the points around
+   along by a falloff, the wheel sizing the radius. Soft selection is still to come.*
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);

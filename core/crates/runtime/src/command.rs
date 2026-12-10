@@ -187,6 +187,8 @@ pub struct Context {
     pub view: Option<ViewPose>,
     /// The brush mode in edit mode (none outside it).
     pub brush: crate::brush::BrushMode,
+    /// Whether proportional editing is on (ADR-0054).
+    pub proportional: bool,
 }
 
 /// A view as a glTF camera node would hold it (ADR-0046).

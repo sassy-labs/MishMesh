@@ -1200,13 +1200,13 @@ impl Viewport {
 
     /// Wheel `steps` (one notch is 1; positive zooms in, or adds a loop cut while that tool runs).
     /// Returns whether to redraw.
-    pub fn wheel(&mut self, steps: f32) -> bool {
+    pub fn wheel(&mut self, document: &mut Document, steps: f32) -> bool {
         if self.uv.on {
             let size = self.extent();
             self.uv.wheel(size, steps);
             return true;
         }
-        if !self.controller.wheel(steps) {
+        if !self.controller.wheel(document, steps) {
             self.controller.leave_camera();
             self.controller.camera.zoom(steps);
         }
@@ -1484,6 +1484,16 @@ impl Viewport {
                 hud.polyline(&ring, 1.5 * scale, [0.9, 0.9, 0.9, 0.9]);
             }
             None => {}
+        }
+        // Proportional editing's radius during a gizmo drag (ADR-0054).
+        if let Some((centre, radius)) = self.controller.proportional_circle(size) {
+            let ring: Vec<Vec2> = (0..=64)
+                .map(|i| {
+                    let angle = i as f32 / 64.0 * std::f32::consts::TAU;
+                    centre + Vec2::new(angle.cos(), angle.sin()) * radius
+                })
+                .collect();
+            hud.polyline(&ring, 1.5 * scale, [0.9, 0.9, 0.9, 0.7]);
         }
         // A running tool's value, by the pointer (ADR-0049).
         if let Some(tool) = self.controller.tool_value() {

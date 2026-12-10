@@ -403,7 +403,12 @@ void ViewportWindow::wheelEvent(QWheelEvent* event)
 {
     // One notch is 120 eighths of a degree; trackpads send fractions of that.
     const float steps = float(event->angleDelta().y()) / 120.0f;
-    if (m_viewport && steps != 0.0f && (*m_viewport)->wheel(steps))
+    if (!m_viewport || steps == 0.0f)
+        return;
+    // A gizmo drag with proportional editing resizes its radius, moving points.
+    const bool redraw =
+        m_controller.edit([&](mishmesh::Document& document) { return (*m_viewport)->wheel(document, steps); });
+    if (redraw)
         scheduleRender();
 }
 

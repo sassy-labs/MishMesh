@@ -282,7 +282,7 @@ fn edit_screenshots() {
         .find(|&(_, e, pixel)| controller.edge_under(&document, size, pixel) == Some(e))
         .unwrap();
     assert!(controller.start_tool(&mut document, size, pixel, "mesh.loop_cut"));
-    controller.wheel(2.0);
+    controller.wheel(&mut document, 2.0);
     for name in ["loop-cut-preview", "loop-cut"] {
         if name == "loop-cut" {
             assert!(controller.confirm(&mut document, size));

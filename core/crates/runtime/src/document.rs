@@ -143,6 +143,7 @@ impl Document {
         store.register::<edit::ValueEdit>();
         store.register::<crate::morph::MorphEdit>();
         store.register::<crate::brush::BrushState>();
+        store.register::<crate::proportional::ProportionalState>();
         store.register::<crate::physics::PhysicsPose>();
         store.register::<OutlinerRow>();
         store.register::<anim::Playback>();
@@ -196,6 +197,7 @@ impl Document {
         crate::fitting::register(&mut commands);
         crate::morph::register(&mut commands);
         crate::brush::register(&mut commands);
+        crate::proportional::register(&mut commands);
         crate::skinning::register(&mut commands);
         let mut document = Self {
             outliner_tables: vec![
@@ -480,6 +482,7 @@ impl Document {
                 .last()
                 .is_some_and(|&node| edit::has_values(&self.store, node)),
             brush: crate::brush::mode(&self.store),
+            proportional: crate::proportional::state(&self.store).enabled,
         }
     }
 

@@ -938,7 +938,47 @@ void MainWindow::buildToolBar()
     const auto group = [shelf] { return shelf->addSeparator(); };
     m_editTools << commandButton(shelf, QStringLiteral("mesh.select_box"), QStringLiteral("rectangle.dashed"))
                 << commandButton(shelf, QStringLiteral("mesh.select_paint"), QStringLiteral("circle.dashed"))
-                << group()
+                << group();
+    // Proportional editing (O, ADR-0054): on or off, and its falloff from the arrow's menu. The
+    // wheel sizes its radius during a gizmo drag.
+    if (QAction* proportional = commandButton(shelf, QStringLiteral("mesh.proportional"),
+                                              QStringLiteral("smallcircle.filled.circle"))) {
+        proportional->setCheckable(true);
+        if (QAction* command = m_commands.value(QStringLiteral("mesh.proportional")))
+            connect(command, &QAction::changed, proportional,
+                    [proportional, command] { proportional->setChecked(command->isChecked()); });
+        // The button's own click runs the command, which updateActions shows as checked.
+        connect(proportional, &QAction::triggered, proportional,
+                [this, proportional] { proportional->setChecked(m_controller->document().checked_command("mesh.proportional")); });
+        auto* falloffs = new QMenu(this);
+        auto* falloffGroup = new QActionGroup(falloffs);
+        const std::pair<const char*, QString> names[] = {
+            {"smooth", tr("Smooth")},   {"sphere", tr("Sphere")}, {"root", tr("Root")},
+            {"inverse_square", tr("Inverse Square")}, {"sharp", tr("Sharp")}, {"linear", tr("Linear")},
+            {"constant", tr("Constant")},
+        };
+        for (const auto& [name, label] : names) {
+            QAction* falloff = falloffs->addAction(label);
+            falloff->setCheckable(true);
+            falloff->setData(QString::fromLatin1(name));
+            falloffGroup->addAction(falloff);
+            connect(falloff, &QAction::triggered, this, [this, name = QString::fromLatin1(name)] {
+                m_controller->run(QStringLiteral("proportional.set"), {{"falloff", name}});
+            });
+        }
+        // Shows the falloff in effect when the menu opens.
+        connect(falloffs, &QMenu::aboutToShow, this, [this, falloffs] {
+            const QJsonObject state = QJsonDocument::fromJson(
+                mishmesh::toQString(mishmesh::proportional_state(m_controller->document())).toUtf8()).object();
+            for (QAction* falloff : falloffs->actions())
+                falloff->setChecked(falloff->data().toString() == state[QStringLiteral("falloff")].toString());
+        });
+        proportional->setMenu(falloffs);
+        if (auto* tool = qobject_cast<QToolButton*>(shelf->widgetForAction(proportional)))
+            tool->setPopupMode(QToolButton::MenuButtonPopup);
+        m_editTools << proportional;
+    }
+    m_editTools << group()
                 << commandButton(shelf, QStringLiteral("mesh.extrude"), QStringLiteral("arrow.up.square"))
                 << commandButton(shelf, QStringLiteral("mesh.inset"), QStringLiteral("square.dashed.inset.filled"))
                 << commandButton(shelf, QStringLiteral("mesh.bevel"), QStringLiteral("rectangle.roundedtop"))

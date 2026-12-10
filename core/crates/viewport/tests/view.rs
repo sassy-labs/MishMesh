@@ -173,7 +173,7 @@ fn a_selected_camera_shows_its_preview_and_can_be_looked_through() {
         "dimmed outside the frame: {band:?}"
     );
     // Navigating leaves the camera.
-    viewport.wheel(1.0);
+    viewport.wheel(&mut document, 1.0);
     assert_eq!(viewport.looking_through(), None);
 }
 

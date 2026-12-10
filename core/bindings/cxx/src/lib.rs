@@ -441,6 +441,9 @@ mod ffi {
         /// The sculpt and weight paint brush, as JSON: `{"mode", "tool", "radius", "strength",
         /// "symmetry", "joint", "joints"}` (see `mishmesh_runtime::brush::describe`).
         fn brush_state(document: &Document) -> String;
+        /// Proportional editing, as JSON: `{"enabled", "radius", "falloff", "falloffs"}` (see
+        /// `mishmesh_runtime::proportional::describe`).
+        fn proportional_state(document: &Document) -> String;
         /// An image's (or a texture's image's) size and format, as JSON: `{"image", "width",
         /// "height", "format", "bytes", "name", "uri"}`, or `null`.
         fn image_info(document: &Document, table: &str, row: u64) -> String;
@@ -518,8 +521,8 @@ mod ffi {
             y: f32,
         ) -> bool;
 
-        /// Wheel notches (positive zooms in); returns whether to redraw.
-        fn wheel(self: &mut Viewport, steps: f32) -> bool;
+        /// Wheel notches (positive zooms in, or sizes a running tool); returns whether to redraw.
+        fn wheel(self: &mut Viewport, document: &mut Document, steps: f32) -> bool;
 
         fn grid_visible(self: &Viewport) -> bool;
         /// Shows or hides the ground grid; returns whether that changed (redraw if so).
@@ -795,6 +798,10 @@ fn brush_state(document: &Document) -> String {
     mishmesh_runtime::brush::describe(document.doc().store()).to_string()
 }
 
+fn proportional_state(document: &Document) -> String {
+    mishmesh_runtime::proportional::describe(document.doc().store()).to_string()
+}
+
 fn image_info(document: &Document, table: &str, row: u64) -> String {
     mishmesh_runtime::images::info(document.doc().store(), table, row).to_string()
 }
@@ -996,8 +1003,8 @@ impl Viewport {
         self.0.type_value(&mut document.doc_mut(), text, erase)
     }
 
-    fn wheel(&mut self, steps: f32) -> bool {
-        self.0.wheel(steps)
+    fn wheel(&mut self, document: &mut Document, steps: f32) -> bool {
+        self.0.wheel(&mut document.doc_mut(), steps)
     }
 
     fn grid_visible(&self) -> bool {

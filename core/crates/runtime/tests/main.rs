@@ -19,6 +19,7 @@ mod occlusion;
 mod parenting;
 mod partial_export;
 mod physics;
+mod proportional;
 mod reflection;
 mod restructure;
 mod sheet;

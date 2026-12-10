@@ -48,6 +48,7 @@ pub mod physics;
 pub mod posed;
 pub mod preview;
 pub mod progress;
+pub mod proportional;
 pub mod reflect;
 pub mod restructure;
 pub mod retarget;

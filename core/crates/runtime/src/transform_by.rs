@@ -9,6 +9,9 @@
 //!   node's origin, or the selected points' centre.
 //! - `transform.scale`: `{"factors": [x, y, z], "axes"?: [[x, y, z]; 3]}` scales along the node's
 //!   own axes, or along `axes` (default the world's) about the selected points' centre.
+//!
+//! In edit mode each also takes `"proportional": {"radius", "falloff"?}` (ADR-0054): the points
+//! around the selection move too, less the further they are.
 
 use glam::{Mat3, Quat, Vec3};
 use mishmesh_document::Node;
@@ -43,6 +46,22 @@ enum Change {
 }
 
 impl Change {
+    /// `weight` of the change (ADR-0054): all of it for 1.
+    fn apply_weighted(self, pivot: Vec3, at: Vec3, weight: f32) -> Vec3 {
+        use crate::proportional::{partial_rotation, partial_scale};
+        match self {
+            Self::Move(offset) => at + offset * weight,
+            Self::Rotate(rotation) => {
+                Self::Rotate(partial_rotation(rotation, weight)).apply(pivot, at)
+            }
+            Self::Scale { factors, axes } => Self::Scale {
+                factors: partial_scale(factors, weight),
+                axes,
+            }
+            .apply(pivot, at),
+        }
+    }
+
     fn apply(self, pivot: Vec3, at: Vec3) -> Vec3 {
         match self {
             Self::Move(offset) => at + offset,
@@ -150,26 +169,39 @@ impl Command for TransformBy {
     ) -> Result<(), CommandError> {
         let change = self.change(args)?;
         if let Some(edit) = context.edit {
+            let proportional = proportional_arg(args)?;
             let world = world_matrix(tx, edit.node);
             let to_mesh = world.inverse();
             modify(tx, edit.mesh, |editable| {
-                let points = editable.form.selected_points();
-                if points.is_empty() {
+                let selected = editable.form.selected_points();
+                if selected.is_empty() {
                     return ((), Edited::default());
                 }
-                let at: Vec<Vec3> = points
+                let position =
+                    |p: u32| world.transform_point3(Vec3::from(editable.form.position(p)));
+                // The pivot is the selection's centre, with or without the points around it.
+                let pivot =
+                    selected.iter().map(|&p| position(p)).sum::<Vec3>() / selected.len() as f32;
+                let weighted: Vec<(u32, f32)> = match proportional {
+                    Some((radius, falloff)) => {
+                        crate::proportional::weights(&editable.form, world, radius, falloff)
+                    }
+                    None => selected.iter().map(|&p| (p, 1.0)).collect(),
+                };
+                let moved: Vec<(u32, Vec3)> = weighted
                     .iter()
-                    .map(|&p| world.transform_point3(Vec3::from(editable.form.position(p))))
+                    .map(|&(p, weight)| {
+                        let at = change.apply_weighted(pivot, position(p), weight);
+                        (p, to_mesh.transform_point3(at))
+                    })
                     .collect();
-                let pivot = at.iter().sum::<Vec3>() / at.len() as f32;
-                for (&point, &at) in points.iter().zip(&at) {
-                    let moved = to_mesh.transform_point3(change.apply(pivot, at));
-                    editable.form.set_position(point, moved.to_array());
+                for &(point, at) in &moved {
+                    editable.form.set_position(point, at.to_array());
                 }
                 (
                     (),
                     Edited {
-                        moved: points,
+                        moved: moved.into_iter().map(|(p, _)| p).collect(),
                         geometry: true,
                     },
                 )
@@ -207,6 +239,32 @@ impl Command for TransformBy {
             }
         };
         crate::commands::SetTransform.run(tx, context, &set)
+    }
+}
+
+/// `"proportional": {"radius", "falloff"?}` (ADR-0054): the radius and falloff the points around
+/// the selection move by, if any.
+fn proportional_arg(
+    args: &Value,
+) -> Result<Option<(f32, crate::proportional::Falloff)>, CommandError> {
+    let invalid = |message: &str| CommandError::InvalidArguments(message.into());
+    match args.get("proportional") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(settings)) => {
+            let radius = settings
+                .get("radius")
+                .and_then(Value::as_f64)
+                .map(|r| r as f32)
+                .filter(|r| r.is_finite() && *r > 0.0)
+                .ok_or_else(|| invalid("the proportional radius must be above zero"))?;
+            let falloff = match settings.get("falloff").and_then(Value::as_str) {
+                None => crate::proportional::Falloff::default(),
+                Some(name) => crate::proportional::Falloff::parse(name)
+                    .ok_or_else(|| invalid("unknown proportional falloff"))?,
+            };
+            Ok(Some((radius, falloff)))
+        }
+        Some(_) => Err(invalid("proportional must be {\"radius\", \"falloff\"}")),
     }
 }
 
