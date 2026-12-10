@@ -179,6 +179,18 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    *2026-12-10 (ADR-0055): soft selection: Option-drag in Paint Select paints a
    selected amount per point that moves follow and the falloff starts from.*
 
+## Requests, 2026-12-10
+
+1. **Carrying the view along** (request 3 above): the view moves with an object being dragged.
+2. **Clicking the navigation cube's facing side** turns to the opposite side: from the front,
+   clicking Front looks from the back; the same for the other axes.
+3. **The orbit method as a menu choice**: Turntable (the default) or Arcball.
+4. **Sharp dropdown arrows** on high-resolution screens, without the dark shapes beside them.
+5. **Grid levels that fade gradually** when zooming out, rather than switching.
+6. **A plane collider shape.**
+7. **Origin to geometry**: move a node's origin to the centre of its mesh, keeping the mesh
+   where it is, for rotating about its middle.
+
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);
 ACES tone mapping, exposure and background colour in the viewport; USDZ export; a validation
