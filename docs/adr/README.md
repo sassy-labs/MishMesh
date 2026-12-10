@@ -65,6 +65,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0057](0057-fly-mode.md) | Fly mode | **Accepted** | — |
 | [0058](0058-carrying-the-view-along.md) | Carrying the view along with a move | Proposed | — |
 | [0059](0059-plane-colliders.md) | Plane colliders | Proposed | — |
+| [0060](0060-origin-to-geometry.md) | Origin to Geometry | Proposed | — |
 
 ## Template
 

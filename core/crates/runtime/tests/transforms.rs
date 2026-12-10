@@ -313,3 +313,60 @@ fn what_cant_take_a_transform_is_refused() {
     let error = document.run("node.apply_scale", &json!({})).unwrap_err();
     assert!(error.to_string().contains("shear"), "{error}");
 }
+
+#[test]
+fn origin_to_geometry_moves_the_origin_to_the_middle_and_nothing_else() {
+    let mut document = Document::new();
+    document.run("mesh.add_cube", &json!({})).unwrap();
+    let cube = *document.selection().last().unwrap();
+    // The mesh off to the side of its origin, the node turned and scaled, with a child.
+    document.run("mesh.edit", &json!({})).unwrap();
+    document.run("mesh.select_all", &json!({})).unwrap();
+    document
+        .run("transform.move", &json!({"offset": [3.0, 1.0, 0.0]}))
+        .unwrap();
+    document.run("mesh.edit", &json!({})).unwrap();
+    document
+        .run(
+            "node.set_transform",
+            &json!({"node": pack(cube).to_string(), "translation": [1.0, 0.0, 0.0],
+                    "rotation": Quat::from_rotation_y(0.7).to_array(), "scale": [2.0, 2.0, 2.0]}),
+        )
+        .unwrap();
+    document.run("node.add", &json!({"name": "Child"})).unwrap();
+    let child = *document.selection().last().unwrap();
+    document
+        .run(
+            "node.reparent",
+            &json!({"nodes": [pack(child).to_string()], "parent": pack(cube).to_string()}),
+        )
+        .unwrap();
+    let child_world = world(document.store(), child);
+    let points = world_points(&document);
+    let before = world(document.store(), cube).w_axis.truncate();
+
+    document.select(&[cube], SelectMode::Replace);
+    document.run("node.origin_to_geometry", &json!({})).unwrap();
+    assert_eq!(document.undo_label(), Some("Origin to Geometry"));
+    // Nothing moved in the world; the origin sits where the mesh's middle is.
+    assert_same_points(&world_points(&document), &points);
+    assert!(world(document.store(), child).abs_diff_eq(child_world, 1e-4));
+    let (min, max) = points.iter().fold(
+        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+        |(lo, hi), &p| (lo.min(p), hi.max(p)),
+    );
+    let origin = world(document.store(), cube).w_axis.truncate();
+    assert!(origin.distance((min + max) * 0.5) < 1e-4, "{origin}");
+    assert!(
+        before.distance(origin) > 1.0,
+        "it was off to the side: {before}"
+    );
+    // Turned and scaled as before.
+    let row = document.store().get_row(cube).unwrap();
+    assert_eq!(row.scale, [2.0, 2.0, 2.0]);
+    // Again: already there, nothing to do.
+    let translation = row.translation;
+    document.run("node.origin_to_geometry", &json!({})).unwrap();
+    let again = document.store().get_row(cube).unwrap().translation;
+    assert!(Vec3::from(again).distance(Vec3::from(translation)) < 1e-4);
+}

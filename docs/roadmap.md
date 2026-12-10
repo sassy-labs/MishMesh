@@ -200,6 +200,8 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    *2026-12-10 (ADR-0059, Proposed): KHR_implicit_shapes' plane, and Fit Plane Collider.*
 7. **Origin to geometry**: move a node's origin to the centre of its mesh, keeping the mesh
    where it is, for rotating about its middle.
+   *2026-12-10 (ADR-0060, Proposed): Node → Set Origin → Origin to Geometry, the middle of
+   the mesh's bounds.*
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);

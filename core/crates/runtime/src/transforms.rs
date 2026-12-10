@@ -4,6 +4,9 @@
 //!
 //! - `node.apply_all_transforms`, `node.apply_location`, `node.apply_rotation`,
 //!   `node.apply_scale`, `node.apply_rotation_scale`, in the Node → Apply menu (Ctrl+A).
+//! - `node.origin_to_geometry` (Node → Set Origin, Blender's Shift+Ctrl+Alt+C): moves each
+//!   selected node's origin to the middle of its mesh's bounds, the mesh and children staying
+//!   where they are, so it turns and scales about its middle.
 //!
 //! A shared mesh is copied for the node first. Skinned, instanced, camera and light nodes are
 //! refused, and so are nodes whose applied parts are animated, or whose children would need
@@ -36,6 +39,7 @@ pub(crate) fn register(registry: &mut Registry) {
     ] {
         registry.register(Apply(parts));
     }
+    registry.register(OriginToGeometry);
 }
 
 /// Which parts of a transform Apply sets back.
@@ -144,6 +148,60 @@ fn refusal(
     })
 }
 
+/// Makes `node`'s children and mesh take up `difference` (the old local transform is the new one
+/// times it), so nothing moves in the world when the node's transform changes.
+fn take_up(
+    tx: &mut Transaction<'_>,
+    node: Handle<Node>,
+    difference: Mat4,
+) -> Result<(), CommandError> {
+    // Children stay where they are.
+    let children = tx.rows_by_ordered(Node::PARENT, node, Node::ORDER);
+    let mut moved = Vec::new();
+    for child in children {
+        let (t, r, s) = local(tx, child)?;
+        let matrix = difference * Mat4::from_scale_rotation_translation(s, r, t);
+        let parts = decomposed(matrix).ok_or_else(|| {
+            invalid("a child would need shear to stay in place, which glTF nodes can't hold".into())
+        })?;
+        moved.push((child, parts));
+    }
+    for (child, parts) in moved {
+        set_local(tx, child, parts)?;
+    }
+
+    // The mesh takes up the difference: its own copy if others use it.
+    if let Some(mut mesh) = *tx.get(Node::MESH, node)? {
+        if users(tx, mesh).iter().any(|&u| u != node) {
+            mesh = own_mesh(tx, node, mesh)?;
+        }
+        let polygons = tx.get(mishmesh_document::Mesh::POLYGONS, mesh)?.clone();
+        for primitive in primitives(tx, mesh) {
+            let mut row: Primitive = tx.get_row(primitive)?;
+            // Derived triangles come again from the moved polygon form.
+            if polygons.is_some() && row.mode == PrimitiveMode::Triangles {
+                continue;
+            }
+            transform_primitive(&mut row, difference);
+            tx.set(Primitive::ATTRIBUTES, primitive, row.attributes)?;
+            tx.set(Primitive::TARGETS, primitive, row.targets)?;
+            tx.set(Primitive::INDICES, primitive, row.indices)?;
+            tx.set(Primitive::MODE, primitive, row.mode)?;
+        }
+        if let Some(Polygons(editable)) = polygons {
+            let mut editable = (*editable).clone();
+            editable.form.transform(&difference);
+            tx.set(
+                mishmesh_document::Mesh::POLYGONS,
+                mesh,
+                Some(Polygons(Arc::new(editable))),
+            )?;
+            derive_mesh(tx, mesh)?;
+        }
+    }
+    Ok(())
+}
+
 /// Applies parts of the selected nodes' transforms.
 struct Apply(Parts);
 
@@ -209,54 +267,71 @@ impl Command for Apply {
                 continue;
             }
 
-            // Children stay where they are.
-            let children = tx.rows_by_ordered(Node::PARENT, node, Node::ORDER);
-            let mut moved = Vec::new();
-            for child in children {
-                let (t, r, s) = local(tx, child)?;
-                let matrix = difference * Mat4::from_scale_rotation_translation(s, r, t);
-                let parts = decomposed(matrix).ok_or_else(|| {
-                    invalid(
-                        "a child would need shear to stay in place, which glTF nodes can't hold"
-                            .into(),
-                    )
-                })?;
-                moved.push((child, parts));
-            }
-            for (child, parts) in moved {
-                set_local(tx, child, parts)?;
-            }
-
-            // The mesh takes up the difference: its own copy if others use it.
-            if let Some(mut mesh) = *tx.get(Node::MESH, node)? {
-                if users(tx, mesh).iter().any(|&u| u != node) {
-                    mesh = own_mesh(tx, node, mesh)?;
-                }
-                let polygons = tx.get(mishmesh_document::Mesh::POLYGONS, mesh)?.clone();
-                for primitive in primitives(tx, mesh) {
-                    let mut row: Primitive = tx.get_row(primitive)?;
-                    // Derived triangles come again from the moved polygon form.
-                    if polygons.is_some() && row.mode == PrimitiveMode::Triangles {
-                        continue;
-                    }
-                    transform_primitive(&mut row, difference);
-                    tx.set(Primitive::ATTRIBUTES, primitive, row.attributes)?;
-                    tx.set(Primitive::TARGETS, primitive, row.targets)?;
-                    tx.set(Primitive::INDICES, primitive, row.indices)?;
-                    tx.set(Primitive::MODE, primitive, row.mode)?;
-                }
-                if let Some(Polygons(editable)) = polygons {
-                    let mut editable = (*editable).clone();
-                    editable.form.transform(&difference);
-                    tx.set(
-                        mishmesh_document::Mesh::POLYGONS,
-                        mesh,
-                        Some(Polygons(Arc::new(editable))),
-                    )?;
-                    derive_mesh(tx, mesh)?;
-                }
-            }
+            take_up(tx, node, difference)?;
             set_local(tx, node, kept)?;
+        }
+        Ok(())
+    }
+}
+
+/// Moves the selected nodes' origins to the middle of their meshes (see the module docs).
+struct OriginToGeometry;
+
+impl Command for OriginToGeometry {
+    fn info(&self) -> CommandInfo {
+        CommandInfo {
+            id: "node.origin_to_geometry",
+            label: "Origin to Geometry",
+            menu: Some("Node/Set Origin"),
+            shortcuts: &["Shift+Ctrl+Alt+C"],
+        }
+    }
+
+    fn poll(&self, context: &Context) -> bool {
+        context.active_mesh.is_some() && context.edit.is_none()
+    }
+
+    fn run(
+        &self,
+        tx: &mut Transaction<'_>,
+        context: &Context,
+        _: &Value,
+    ) -> Result<(), CommandError> {
+        let mut nodes: Vec<Handle<Node>> = context
+            .selection
+            .iter()
+            .copied()
+            .filter(|&n| tx.contains(n) && tx.get(Node::MESH, n).ok().copied().flatten().is_some())
+            .collect();
+        nodes.dedup();
+        nodes.sort_by_key(|&n| depth(tx, n));
+        for &node in &nodes {
+            if let Some(reason) = refusal(tx, node, [true, false, false])? {
+                return Err(invalid(reason));
+            }
+        }
+        for node in nodes {
+            let Some(mesh) = *tx.get(Node::MESH, node)? else {
+                continue;
+            };
+            let points = crate::fitting::mesh_points(tx, mesh);
+            if points.is_empty() {
+                continue;
+            }
+            let (min, max) = points.iter().fold(
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                |(lo, hi), &p| (lo.min(p), hi.max(p)),
+            );
+            let centre = (min + max) * 0.5;
+            if centre.length_squared() < 1e-12 {
+                continue;
+            }
+            // The node moves to the centre; mesh and children move back as far.
+            let (translation, rotation, scale) = local(tx, node)?;
+            let before = Mat4::from_scale_rotation_translation(scale, rotation, translation);
+            let after = before * Mat4::from_translation(centre);
+            take_up(tx, node, Mat4::from_translation(-centre))?;
+            set_local(tx, node, (after.w_axis.truncate(), rotation, scale))?;
         }
         Ok(())
     }
