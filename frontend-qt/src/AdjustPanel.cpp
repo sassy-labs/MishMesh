@@ -134,6 +134,16 @@ void AdjustPanel::setAnchor(QWidget* view)
     reposition();
 }
 
+void AdjustPanel::setObstacle(QWidget* obstacle)
+{
+    if (m_obstacle)
+        m_obstacle->removeEventFilter(this);
+    m_obstacle = obstacle;
+    if (m_obstacle)
+        m_obstacle->installEventFilter(this);
+    reposition();
+}
+
 bool AdjustPanel::shouldShow() const
 {
     return !m_operation.isEmpty() && m_operation != m_dismissed && m_anchor && m_anchor->isVisible()
@@ -318,7 +328,13 @@ void AdjustPanel::reposition()
         return;
     adjustSize();
     const int margin = 10;
-    move(m_anchor->mapToGlobal(QPoint(margin, m_anchor->height() - height() - margin)));
+    QPoint at = m_anchor->mapToGlobal(QPoint(margin, m_anchor->height() - height() - margin));
+    if (m_obstacle && m_obstacle->isVisible()) {
+        const QRect obstacle = m_obstacle->frameGeometry();
+        if (obstacle.intersects(QRect(at, size())))
+            at.setX(obstacle.right() + 1 + margin);
+    }
+    move(at);
 }
 
 bool AdjustPanel::eventFilter(QObject* watched, QEvent* event)
@@ -326,13 +342,15 @@ bool AdjustPanel::eventFilter(QObject* watched, QEvent* event)
     switch (event->type()) {
     case QEvent::Move:
     case QEvent::Resize:
-        if (watched == m_window || watched == m_anchor)
+        if (watched == m_window || watched == m_anchor || watched == m_obstacle)
             reposition();
         break;
     case QEvent::Show:
     case QEvent::Hide:
     case QEvent::WindowStateChange:
-        if (watched == m_window || watched == m_anchor) {
+        if (watched == m_obstacle) {
+            reposition();
+        } else if (watched == m_window || watched == m_anchor) {
             if (shouldShow()) {
                 reposition();
                 show();

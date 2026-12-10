@@ -151,6 +151,7 @@ private:
     void runBrush(const QJsonObject& settings);
     // The viewport's tool shelf (ADR-0031): the mode's tools down its left side, as Blender's
     // toolbar. Its buttons show only in edit mode, or only in object mode.
+    class ToolShelf* m_shelf = nullptr;
     class QToolBar* m_toolShelf = nullptr;
     QList<QAction*> m_editTools;
     QList<QAction*> m_objectTools;

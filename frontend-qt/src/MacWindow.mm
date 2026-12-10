@@ -103,6 +103,57 @@ void panelChrome(QWidget* window)
     [material release];
 }
 
+void paletteChrome(QWidget* window, int radius)
+{
+    NSWindow* ns = nativeWindow(window);
+    if (!ns)
+        return;
+    ns.opaque = NO;
+    ns.backgroundColor = NSColor.clearColor;
+    ns.hasShadow = YES;
+    ns.level = NSNormalWindowLevel;
+    if ([ns isKindOfClass:NSPanel.class])
+        static_cast<NSPanel*>(ns).hidesOnDeactivate = NO;
+    NSView* content = ns.contentView;
+    NSView* frame = content.superview;
+    if (!frame)
+        return;
+    for (NSView* view in frame.subviews)
+        if ([view isKindOfClass:NSVisualEffectView.class])
+            return;
+    NSVisualEffectView* material = [[NSVisualEffectView alloc] initWithFrame:frame.bounds];
+    material.material = NSVisualEffectMaterialPopover;
+    // Half see-through: what's behind shows through the blur too.
+    material.alphaValue = 0.72;
+    material.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    material.state = NSVisualEffectStateActive;
+    material.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    // Rounded by a stretchable mask, which the window's shadow follows too.
+    const CGFloat r = radius;
+    NSImage* mask = [NSImage imageWithSize:NSMakeSize(2 * r + 1, 2 * r + 1)
+                                   flipped:NO
+                            drawingHandler:^BOOL(NSRect rect) {
+                                [NSColor.blackColor setFill];
+                                [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:r yRadius:r] fill];
+                                return YES;
+                            }];
+    mask.capInsets = NSEdgeInsetsMake(r, r, r, r);
+    mask.resizingMode = NSImageResizingModeStretch;
+    material.maskImage = mask;
+    [frame addSubview:material positioned:NSWindowBelow relativeTo:content];
+    [material release];
+    [ns invalidateShadow];
+}
+
+void attachChild(QWidget* child, QWidget* parent)
+{
+    NSWindow* ns = nativeWindow(child);
+    NSWindow* owner = nativeWindow(parent);
+    if (!ns || !owner || ns.parentWindow == owner)
+        return;
+    [owner addChildWindow:ns ordered:NSWindowAbove];
+}
+
 void titleBarDoubleClicked(QWidget* window)
 {
     NSWindow* ns = nativeWindow(window);

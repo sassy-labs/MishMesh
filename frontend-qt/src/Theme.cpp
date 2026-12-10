@@ -143,6 +143,13 @@ QString styleSheet(const Colors& c, bool dark)
         p.lineTo(7.5, 6);
         p.lineTo(4.5, 9);
     };
+    // A small triangle in a button's bottom right corner: holding it opens a menu.
+    const auto corner = [](QPainterPath& p) {
+        p.moveTo(10, 6);
+        p.lineTo(10, 10);
+        p.lineTo(6, 10);
+        p.closeSubpath();
+    };
     const auto check = [](QPainterPath& p) {
         p.moveTo(2.8, 6.3);
         p.lineTo(5, 8.5);
@@ -168,6 +175,7 @@ QString styleSheet(const Colors& c, bool dark)
         {QStringLiteral("chevron"), glyph(QStringLiteral("chevron-down"), chevronColor, down)},
         // Buttons' menu arrows are shown at 10 points.
         {QStringLiteral("arrow"), glyph(QStringLiteral("chevron-down"), chevronColor, down, 10)},
+        {QStringLiteral("corner"), glyph(QStringLiteral("corner"), chevronColor, corner, 8)},
         {QStringLiteral("chevronRight"), glyph(QStringLiteral("chevron-right"), chevronColor, right)},
         {QStringLiteral("check"), glyph(QStringLiteral("check"), Qt::white, check)},
         {QStringLiteral("menuCheck"), glyph(QStringLiteral("check"), c.text, check)},
@@ -211,6 +219,17 @@ QToolButton::menu-indicator, QToolButton::menu-indicator:pressed, QToolButton::m
     background: transparent; border: none; }
 QToolButton::menu-indicator { image: url($arrow$); subcontrol-origin: padding; subcontrol-position: right center;
     right: 3px; width: 10px; height: 10px; }
+
+/* The tool shelf floats over the views (ToolShelf): see-through, its buttons one square size with
+   their icons centred, a menu shown by a corner triangle rather than an arrow beside the icon. */
+QToolBar#ToolShelf { background: transparent; border: none; spacing: 1px; padding: 0; }
+QToolBar#ToolShelf::separator { background: $border$; height: 1px; margin: 3px 7px; }
+QToolBar#ToolShelf QToolButton, QToolBar#ToolShelf QToolButton[popupMode="1"],
+QToolBar#ToolShelf QToolButton[popupMode="2"] { padding: 0; border-radius: 7px;
+    min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px; }
+QToolBar#ToolShelf QToolButton:checked { background: $accentSoft$; }
+QToolBar#ToolShelf QToolButton::menu-indicator { image: url($corner$); subcontrol-origin: border;
+    subcontrol-position: bottom right; right: 1px; bottom: 1px; width: 8px; height: 8px; }
 
 QComboBox { color: $text$; background: $surface$; border: 1px solid $border$; border-radius: 6px;
     padding: 2px 22px 2px 8px; min-height: 18px; combobox-popup: 0; }

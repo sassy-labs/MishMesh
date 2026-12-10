@@ -109,8 +109,10 @@ qt_add_executable(mishmesh-qt
     src/DopeSheet.cpp
     src/DocumentController.hpp
     src/AdjustPanel.cpp
+    src/ToolShelf.cpp
     src/ExportDialog.cpp
     src/AdjustPanel.hpp
+    src/ToolShelf.hpp
     src/ExportDialog.hpp
     src/MainWindow.cpp
     src/MainWindow.hpp

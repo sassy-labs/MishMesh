@@ -1,4 +1,5 @@
 #include "MainWindow.hpp"
+#include "ToolShelf.hpp"
 
 #include "AdjustPanel.hpp"
 #include "DocumentController.hpp"
@@ -114,27 +115,16 @@ MainWindow::MainWindow(const mishmesh::Gpu* gpu, QWidget* parent, bool python)
 
     if (gpu) {
         m_viewports = new ViewportArea(*gpu, *m_controller, this);
-        // The tool shelf down the views' left side; buildToolBar fills it.
-        auto* central = new QWidget(this);
-        auto* row = new QHBoxLayout(central);
-        row->setContentsMargins(0, 0, 0, 0);
-        row->setSpacing(0);
-        m_toolShelf = new QToolBar(tr("Tools"), central);
-        m_toolShelf->setObjectName(QStringLiteral("ToolShelf"));
-        m_toolShelf->setOrientation(Qt::Vertical);
-        m_toolShelf->setMovable(false);
-        m_toolShelf->setFloatable(false);
-        m_toolShelf->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        m_toolShelf->setIconSize(QSize(18, 18));
-        m_toolShelf->setContentsMargins(3, 6, 3, 6);
-        row->addWidget(m_toolShelf);
-        row->addWidget(m_viewports, 1);
-        setCentralWidget(central);
+        setCentralWidget(m_viewports);
+        // The tool shelf floating over the views' left edge; buildToolBar fills it.
+        m_shelf = new ToolShelf(this, m_viewports);
+        m_toolShelf = m_shelf->toolBar();
         // Adjust Last Operation (ADR-0049), in the active view's bottom left corner.
         m_adjust = new AdjustPanel(*m_controller, this);
         const auto anchor = [this] { m_adjust->setAnchor(m_viewports->activeContainer()); };
         connect(m_viewports, &ViewportArea::activeViewportChanged, this, anchor);
         connect(m_viewports, &ViewportArea::layoutChanged, this, anchor);
+        m_adjust->setObstacle(m_shelf);
         anchor();
     } else {
         setCentralWidget(placeholder(tr("Viewport unavailable")));
@@ -1049,8 +1039,14 @@ void MainWindow::buildToolBar()
                 falloff->setChecked(falloff->data().toString() == state[QStringLiteral("falloff")].toString());
         });
         proportional->setMenu(falloffs);
-        if (auto* tool = qobject_cast<QToolButton*>(shelf->widgetForAction(proportional)))
-            tool->setPopupMode(QToolButton::MenuButtonPopup);
+        // A click toggles it; holding the button or a right click opens the falloffs, as the
+        // corner triangle shows, so the button is as square as the rest.
+        if (auto* tool = qobject_cast<QToolButton*>(shelf->widgetForAction(proportional))) {
+            tool->setPopupMode(QToolButton::DelayedPopup);
+            tool->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(tool, &QWidget::customContextMenuRequested, falloffs,
+                    [tool, falloffs](const QPoint& at) { falloffs->popup(tool->mapToGlobal(at)); });
+        }
         m_editTools << proportional;
     }
     m_editTools << group()
@@ -1142,10 +1138,8 @@ void MainWindow::buildToolBar()
         connect(tool, &QAction::triggered, this, [this, id] { runBrush({{"tool", id}}); });
         m_sculptTools << tool;
     }
-    // As wide as its widest mode needs, measured while every mode's tools still show, so
-    // switching modes never moves the views.
-    if (m_toolShelf)
-        m_toolShelf->setFixedWidth(m_toolShelf->sizeHint().width());
+    if (m_shelf)
+        m_shelf->fit();
 
     // Weight Paint Mode's joint: whose weights the brush paints (and the mesh shows).
     m_joint = new QComboBox(toolBar);

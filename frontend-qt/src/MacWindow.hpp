@@ -32,6 +32,14 @@ void startWindowDrag(QWidget* window);
 // resizing kept. The widget draws its own close button and sets Qt::WA_TranslucentBackground.
 void panelChrome(QWidget* window);
 
+// Makes a frameless tool window a floating palette: a blurred, translucent material that follows
+// the appearance, with rounded corners and the native shadow. Qt draws nothing behind its widgets
+// (Qt::WA_TranslucentBackground).
+void paletteChrome(QWidget* window, int radius);
+
+// Makes `child` a child window of `parent`: it moves with it and stays just above it.
+void attachChild(QWidget* child, QWidget* parent);
+
 // What double-clicking a title bar does in System Settings (zoom, minimize or nothing).
 void titleBarDoubleClicked(QWidget* window);
 

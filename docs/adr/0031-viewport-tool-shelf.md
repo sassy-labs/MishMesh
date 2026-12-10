@@ -51,3 +51,16 @@ overlay (`hud.rs`) draws only vector shapes and stroke text: no icons, tooltips 
 ## Updates, 2026-12-10
 
 - The edit-mode shelf now starts with Box Select and Paint Select (ADR-0051) and Proportional Editing with its falloff menu (ADR-0054): Box | Paint | Proportional | Extrude, Inset, Bevel | Loop Cut, Knife, Bisect, Subdivide | Merge, Dissolve, Delete.
+
+## Updates, 2026-12-11
+
+- The shelf floats over the views' left edge instead of taking a column beside them. It's a
+  half-transparent palette with rounded corners: on macOS a child window on a blurred native
+  material (it moves with the main window and stays just above it), elsewhere a translucent
+  frameless window. It sits below the view label, and is never taller than the view; the tool
+  bar's » button holds what doesn't fit. Adjust Last Operation moves to the right of it.
+- Every button is the same 30-point square with its icon centred. A button with a menu
+  (Add, Proportional Editing, Merge) shows a small triangle in its corner instead of an arrow
+  beside the icon. Proportional Editing toggles on a click; holding it or a right click opens
+  the falloffs.
+- Wayland doesn't let an app place its own windows, so there the shelf may not sit over the views.

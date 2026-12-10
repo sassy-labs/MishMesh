@@ -53,6 +53,8 @@ public:
     // Edit → Adjust Last Operation (F9): shows the panel, even after its ×, and puts the cursor
     // in its first field.
     void focusFirstField();
+    // A window over the anchor's left edge it moves right of, rather than cover (the tool shelf).
+    void setObstacle(QWidget* obstacle);
     // Places it at the anchor's corner again.
     void reposition();
 
@@ -69,6 +71,7 @@ private:
     DocumentController& m_controller;
     QWidget* m_window;
     QPointer<QWidget> m_anchor;
+    QPointer<QWidget> m_obstacle;
     QToolButton* m_title;
     QWidget* m_fields;
     QVBoxLayout* m_fieldLayout;
