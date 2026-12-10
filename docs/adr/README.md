@@ -26,25 +26,25 @@ short and get superseded rather than rewritten. Status is one of
 | [0018](0018-material-extensions-pipeline-variants-and-property-pointers.md) | Material extensions render through pipeline variants; animation pointers pose any property | **Accepted** | — |
 | [0019](0019-interactivity-preserved-not-run.md) | KHR_interactivity is kept as it came, not run (yet) | **Accepted** | — |
 | [0020](0020-inspector-from-reflection-outliner-components-content-browser.md) | An inspector built from reflection; components in the outliner; a content browser | **Accepted** | — |
-| [0021](0021-viewport-navigation-orthographic-and-camera-views.md) | Viewport navigation: orthographic views, a navigation cube, looking through cameras | Proposed | — |
-| [0022](0022-flat-theme-over-fusion.md) | A flat theme of our own over Qt's Fusion style | Proposed | — |
-| [0023](0023-uv-editor-islands-and-baking.md) | A UV editor in the viewport: islands, moving them, packing and rebaking | Proposed | — |
-| [0024](0024-scenes-nodes-in-assets-and-variant-mapping.md) | Scenes and nodes in the asset browser; mapping material variants per mesh | Proposed | — |
+| [0021](0021-viewport-navigation-orthographic-and-camera-views.md) | Viewport navigation: orthographic views, a navigation cube, looking through cameras | **Accepted** | — |
+| [0022](0022-flat-theme-over-fusion.md) | A flat theme of our own over Qt's Fusion style | **Accepted** | — |
+| [0023](0023-uv-editor-islands-and-baking.md) | A UV editor in the viewport: islands, moving them, packing and rebaking | **Accepted** | — |
+| [0024](0024-scenes-nodes-in-assets-and-variant-mapping.md) | Scenes and nodes in the asset browser; mapping material variants per mesh | **Accepted** | — |
 | [0025](0025-animation-panel-dope-sheet.md) | An animation panel: a dope sheet of the active animation's channels | Accepted | — |
-| [0026](0026-assets-between-documents-and-windows.md) | Assets move between documents as small glTF packages; several windows | Proposed | — |
-| [0027](0027-light-and-camera-values-in-the-viewport.md) | Light and camera values drawn and edited in the viewport | Proposed | — |
-| [0028](0028-baking-ambient-occlusion-and-thickness.md) | Ambient occlusion and thickness baked by ray tracing | Proposed | — |
-| [0029](0029-physics-rigid-bodies-and-simulation.md) | Physics: glTF's rigid body extensions as data, simulated with Rapier | Proposed | — |
-| [0030](0030-modelling-brushes-skinning-and-morph-editing.md) | Modelling, brushes, skinning and morph targets on the polygon form | Proposed | — |
-| [0031](0031-viewport-tool-shelf.md) | A tool shelf down the viewport's left side | Proposed | — |
-| [0032](0032-knife-and-bisect.md) | Slicing: the knife and bisect | Proposed | — |
+| [0026](0026-assets-between-documents-and-windows.md) | Assets move between documents as small glTF packages; several windows | **Accepted** | — |
+| [0027](0027-light-and-camera-values-in-the-viewport.md) | Light and camera values drawn and edited in the viewport | **Accepted** | — |
+| [0028](0028-baking-ambient-occlusion-and-thickness.md) | Ambient occlusion and thickness baked by ray tracing | **Accepted** | — |
+| [0029](0029-physics-rigid-bodies-and-simulation.md) | Physics: glTF's rigid body extensions as data, simulated with Rapier | **Accepted** | — |
+| [0030](0030-modelling-brushes-skinning-and-morph-editing.md) | Modelling, brushes, skinning and morph targets on the polygon form | **Accepted** | — |
+| [0031](0031-viewport-tool-shelf.md) | A tool shelf down the viewport's left side | **Accepted** | — |
+| [0032](0032-knife-and-bisect.md) | Slicing: the knife and bisect | **Accepted** | — |
 | [0033](0033-ktx2-textures-on-export.md) | KTX2 textures on export, encoded with imgio | **Accepted** | — |
 | [0034](0034-mikktspace-tangents.md) | MikkTSpace tangents: drawn when missing, written on export | **Accepted** | — |
 | [0035](0035-listing-and-removing-extensions.md) | Listing and removing glTF extensions | **Accepted** | — |
 | [0036](0036-image-and-buffer-storage.md) | Where a saved file keeps each image and its buffer | **Accepted** | — |
 | [0037](0037-removing-unused-objects.md) | Removing unused objects | **Accepted** | — |
 | [0038](0038-sparse-morph-targets.md) | Sparse morph targets on export | **Accepted** | — |
-| [0039](0039-ci-builds-and-draft-releases.md) | CI builds on three platforms, icon stand-ins and draft releases | Proposed | — |
+| [0039](0039-ci-builds-and-draft-releases.md) | CI builds on three platforms, icon stand-ins and draft releases | **Accepted** | — |
 | [0040](0040-generating-uvs-and-removing-attributes.md) | Generating UV sets and removing vertex attributes | **Accepted** | — |
 | [0041](0041-duplicating-nodes.md) | Duplicating nodes | **Accepted** | — |
 | [0042](0042-copy-cut-and-paste.md) | Copy, Cut and Paste | **Accepted** | — |

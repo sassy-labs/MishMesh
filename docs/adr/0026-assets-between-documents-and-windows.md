@@ -1,6 +1,6 @@
 # 0026 — Assets move between documents as small glTF packages; several windows
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-10-31
 
 ## Context

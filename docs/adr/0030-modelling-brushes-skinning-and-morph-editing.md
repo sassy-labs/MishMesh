@@ -1,6 +1,6 @@
 # 0030 — Modelling, brushes, skinning and morph targets on the polygon form
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-01
 
 ## Context

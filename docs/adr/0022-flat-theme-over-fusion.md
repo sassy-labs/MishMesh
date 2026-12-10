@@ -1,6 +1,6 @@
 # 0022 — A flat theme of our own over Qt's Fusion style
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-10-30
 
 ## Context

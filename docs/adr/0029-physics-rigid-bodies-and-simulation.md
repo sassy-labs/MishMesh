@@ -1,6 +1,6 @@
 # 0029 — Physics: glTF's rigid body extensions as data, simulated with Rapier
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-10-31
 
 ## Context

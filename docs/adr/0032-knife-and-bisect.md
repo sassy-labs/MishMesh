@@ -1,6 +1,6 @@
 # 0032 — Slicing: the knife and bisect
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-05
 
 ## Context

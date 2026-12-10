@@ -1,6 +1,6 @@
 # 0021 — Viewport navigation: orthographic views, a navigation cube, looking through cameras
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-10-30
 
 ## Context

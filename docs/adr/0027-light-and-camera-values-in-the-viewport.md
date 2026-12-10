@@ -1,6 +1,6 @@
 # 0027 — Light and camera values drawn and edited in the viewport
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-10-31
 
 ## Context

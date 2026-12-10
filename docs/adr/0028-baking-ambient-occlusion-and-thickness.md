@@ -1,6 +1,6 @@
 # 0028 — Ambient occlusion and thickness baked by ray tracing
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-10-31
 
 ## Context

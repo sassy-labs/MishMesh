@@ -1,6 +1,6 @@
 # 0024 — Scenes and nodes in the asset browser; mapping material variants per mesh
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-10-31
 
 ## Context

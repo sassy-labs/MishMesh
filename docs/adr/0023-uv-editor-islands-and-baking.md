@@ -1,6 +1,6 @@
 # 0023 — A UV editor in the viewport: islands, moving them, packing and rebaking
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-10-30
 
 ## Context
