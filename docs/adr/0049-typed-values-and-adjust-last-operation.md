@@ -126,6 +126,8 @@ The user asked for both, "maybe with slightly improved UX".
   - **F9 has no macOS counterpart.** F keys need fn on Mac keyboards, and I didn't find a
     convention to copy. I added F9 and the Edit menu item only, which breaks the
     every-shortcut-gets-a-Mac-key rule. Cmd+Shift+R is a possible Mac key if you want one.
+    *2026-12-10: Option-Command-L (for "last") added as the Mac key, shown first in the
+    menu on macOS.*
   - **Typed keys override single-key shortcuts while a tool runs.** That's Blender's behaviour,
     but it means no shortcut works mid-tool except Return, Esc, Tab and modified keys.
   - **Selecting other nodes, or entering or leaving edit mode, ends the last operation.** Neither

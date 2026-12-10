@@ -219,6 +219,13 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    *2026-12-10: MishMesh now declares glTF and GLB documents, so Open With lists it and
    double-clicking can use it, and opens what Finder or the Dock hands it (asking first to
    save unsaved changes).*
+11. **Shortcuts a MacBook can't reach**: Fly couldn't be started, as Shift+` isn't a shortcut
+    there.
+   *2026-12-10: a menu shows only an action's first key, and Fly's, Frame All's, Adjust Last
+   Operation's and the bottom panel views' first keys were Blender's (`, Home, F9, Shift+F-keys).
+   On macOS the Mac key now comes first, so the menus show Option+Shift+F, Shift+F,
+   Option-Command-L (new) and Option-Command-1…3. Keys two commands share (I, P, X, Cmd+A) belong
+   to different modes and never both work at once.*
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);

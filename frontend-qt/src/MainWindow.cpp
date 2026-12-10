@@ -76,6 +76,17 @@
 
 namespace {
 
+/// An action's keys with the ones a Mac keyboard reaches easily first on macOS, Blender's first
+/// elsewhere: a menu shows only the first, and a MacBook has no numpad, Home key or easy F-keys.
+QList<QKeySequence> keysFor(const QList<QKeySequence>& blender, const QList<QKeySequence>& mac)
+{
+#ifdef Q_OS_MACOS
+    return mac + blender;
+#else
+    return blender + mac;
+#endif
+}
+
 // Where the bottom panel menu keeps each view's shortcuts, as shown text.
 constexpr int ShortcutRole = Qt::UserRole + 1;
 
@@ -297,11 +308,11 @@ void MainWindow::buildMenus()
     m_copy = edit->addAction(tr("&Copy"), QKeySequence::Copy, this, [this] { copy(false); });
     m_paste = edit->addAction(tr("&Paste"), QKeySequence::Paste, this, &MainWindow::paste);
     edit->addSeparator();
-    // Blender's F9; there's no Mac convention for it.
-    edit->addAction(tr("Adjust &Last Operation"), QKeySequence(Qt::Key_F9), this, [this] {
+    // Blender's F9, and Option-Command-L (for "last") as F-keys take fn on a MacBook.
+    edit->addAction(tr("Adjust &Last Operation"), this, [this] {
         if (m_adjust)
             m_adjust->focusFirstField();
-    });
+    })->setShortcuts(keysFor({QKeySequence(Qt::Key_F9)}, {QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_L)}));
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::updateActions);
     connect(qApp, &QApplication::focusChanged, this, &MainWindow::updateActions);
 
@@ -341,15 +352,17 @@ void MainWindow::buildMenus()
             m_bottomPanel->setChecked(true);
         });
         const QString name = m_bottomChooser->itemText(i);
-        QList<QKeySequence> keys;
+        QList<QKeySequence> blender;
         if (name == tr("Timeline"))
-            keys << QKeySequence(Qt::SHIFT | Qt::Key_F12);
+            blender << QKeySequence(Qt::SHIFT | Qt::Key_F12);
         else if (name == tr("Assets"))
-            keys << QKeySequence(Qt::SHIFT | Qt::Key_F1);
+            blender << QKeySequence(Qt::SHIFT | Qt::Key_F1);
         else if (name == tr("Python"))
-            keys << QKeySequence(Qt::SHIFT | Qt::Key_F4);
+            blender << QKeySequence(Qt::SHIFT | Qt::Key_F4);
+        QList<QKeySequence> mac;
         if (i < 9)
-            keys << QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key(Qt::Key_1 + i));
+            mac << QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key(Qt::Key_1 + i));
+        const QList<QKeySequence> keys = keysFor(blender, mac);
         action->setShortcuts(keys);
         QStringList shown;
         for (const QKeySequence& key : keys)
@@ -406,15 +419,17 @@ void MainWindow::buildMenus()
         viewpoint->addAction(tr("Frame &Selected"), this, [this] { m_viewports->activeViewport()->frameSelection(); })
             ->setShortcuts({QKeySequence(Qt::Key_F), key(Qt::Key_Period, Qt::KeypadModifier)});
         viewpoint->addAction(tr("Frame &All"), this, [this] { m_viewports->activeViewport()->frameScene(); })
-            ->setShortcuts({QKeySequence(Qt::Key_Home), QKeySequence(Qt::SHIFT | Qt::Key_F)});
+            ->setShortcuts(keysFor({QKeySequence(Qt::Key_Home)}, {QKeySequence(Qt::SHIFT | Qt::Key_F)}));
         viewpoint->addAction(tr("Orbit Around Se&lection"), this,
                              [this] { m_viewports->activeViewport()->centerOnSelection(); })
             ->setShortcut(QKeySequence(Qt::ALT | Qt::Key_F));
-        // Fly mode (ADR-0057): Blender's Shift+` (~ on layouts where that's the key), and
-        // Option+Shift+F as the Mac-native one, beside Option+F's orbit around the selection.
+        // Fly mode (ADR-0057): Blender's Shift+` (~ on layouts where that's the key; macOS reports
+        // it as Shift+~), and Option+Shift+F as the Mac-native one, beside Option+F's orbit around
+        // the selection, shown in the menu on the Mac.
         viewpoint->addAction(tr("F&ly"), this, [this] { m_viewports->activeViewport()->startFly(); })
-            ->setShortcuts({QKeySequence(Qt::SHIFT | Qt::Key_QuoteLeft), QKeySequence(Qt::Key_AsciiTilde),
-                            key(Qt::Key_F, Qt::AltModifier | Qt::ShiftModifier)});
+            ->setShortcuts(keysFor({QKeySequence(Qt::SHIFT | Qt::Key_QuoteLeft), QKeySequence(Qt::Key_AsciiTilde),
+                                    QKeySequence(Qt::SHIFT | Qt::Key_AsciiTilde)},
+                                   {key(Qt::Key_F, Qt::AltModifier | Qt::ShiftModifier)}));
         for (int i = 0; i < 4; ++i)
             connect(m_viewports->viewport(i), &ViewportWindow::flyingChanged, this, [this](bool flying) {
                 if (flying)

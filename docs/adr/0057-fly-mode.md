@@ -13,7 +13,9 @@ mouse to look, Q/E down and up, the wheel for speed.
 
 1. **View → Viewpoint → Fly**, with Blender's Shift+` (and ~, which that key types on many
    layouts), and Option+Shift+F as the Mac-native key, beside Option+F's Orbit Around Selection.
-   It flies the active view.
+   It flies the active view. *2026-12-10: on macOS the menu shows Option+Shift+F (a menu shows
+   only an action's first key, and Shift+` wasn't reachable on a MacBook: macOS reports it as
+   Shift+~, now accepted too).*
 2. **Keys, held:** W, A, S, D (or the arrow keys) move forwards, left, back and right along the
    view; Q and E (or Page Down and Up) move straight down and up. Shift goes four times as fast,
    Option/Alt a quarter. Every other key does nothing while flying, menu shortcuts included.
