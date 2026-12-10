@@ -110,6 +110,9 @@ private:
     QAction* m_cut = nullptr;
     QAction* m_copy = nullptr;
     QAction* m_paste = nullptr;
+    QAction* m_frame = nullptr;
+    // The 3D view's right-click menu, at `global`.
+    void viewportMenu(const QPoint& global);
     // Each submenu's pop-up key (Blender's M for Merge, Ctrl+A for Apply), by its menu.
     QHash<QMenu*, QAction*> m_popups;
     QAction* m_importModel = nullptr;

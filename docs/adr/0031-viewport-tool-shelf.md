@@ -73,3 +73,10 @@ overlay (`hud.rs`) draws only vector shapes and stroke text: no icons, tooltips 
   keyboard back to the main window. The palette catches up when the event loop goes idle, since
   these settings are session state that changes without the document reporting it (O, [ and ],
   the wheel during a proportional drag).
+- Right-clicking a 3D view while nothing is in progress opens its context menu, as Blender's
+  with left-click select: the mode's common operations (in Object Mode copying, duplicating,
+  deleting, joining and separating; in Edit Mode the mesh tools, dissolving, selecting and
+  proportional editing; while sculpting or painting the brushes), with their keys, under a
+  search field that takes typing at once and finds any command in the menu bar by name or
+  menu, with where it lives. Return runs the first match, Down goes into the list. A right
+  click still cancels a drag or tool in progress, and the UV editor has no such menu.

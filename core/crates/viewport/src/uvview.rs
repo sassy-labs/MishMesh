@@ -290,6 +290,14 @@ impl UvView {
         }
     }
 
+    /// A trackpad's two-finger move: the view slides with the fingers.
+    pub fn scroll(&mut self, size: Vec2, delta: Vec2) {
+        if self.zoom <= 0.0 {
+            self.fit(size);
+        }
+        self.centre -= delta / self.zoom.max(1e-6);
+    }
+
     pub fn pointer_move(&mut self, pixel: Vec2) -> bool {
         self.pointer = pixel;
         let precise = if self.modifiers.shift { 0.1 } else { 1.0 };

@@ -11,6 +11,7 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QLoggingCategory>
 #include <QWheelEvent>
 #include <QtLogging>
@@ -476,6 +477,11 @@ void ViewportWindow::mousePressEvent(QMouseEvent* event)
         emit viewMenuRequested(mapToGlobal(logical.toPoint() + QPoint(0, 4)));
         return;
     }
+    // The 3D view's context menu, as Blender's W (and right click with left-click select).
+    if (event->button() == Qt::RightButton && !m_uvEditor && (*m_viewport)->idle()) {
+        emit contextMenuRequested(event->globalPosition().toPoint());
+        return;
+    }
     (*m_viewport)->set_modifiers(dragModifierBits(event->modifiers()));
     const bool redraw = m_controller.edit([&](mishmesh::Document& document) {
         return (*m_viewport)->pointer_down(document, float(p.x()), float(p.y()), buttonCode(event->button()),
@@ -515,7 +521,20 @@ void ViewportWindow::mouseReleaseEvent(QMouseEvent* event)
 
 void ViewportWindow::wheelEvent(QWheelEvent* event)
 {
-    // One notch is 120 eighths of a degree; trackpads send fractions of that.
+    // A trackpad (or Magic Mouse) scrolls in phases, with pixel deltas: two fingers pan the
+    // view, as in Reality Composer; with Option they orbit it. Pinching zooms (event()).
+    if (m_viewport && event->phase() != Qt::NoScrollPhase && !event->pixelDelta().isNull()) {
+        const QPointF delta = QPointF(event->pixelDelta()) * devicePixelRatio();
+        const bool orbit = event->modifiers().testFlag(Qt::AltModifier);
+        const bool redraw = m_controller.edit([&](mishmesh::Document& document) {
+            return (*m_viewport)->scroll(document, float(delta.x()), float(delta.y()), orbit);
+        });
+        if (redraw)
+            scheduleRender();
+        event->accept();
+        return;
+    }
+    // A mouse wheel zooms. One notch is 120 eighths of a degree.
     const float steps = float(event->angleDelta().y()) / 120.0f;
     if (!m_viewport || steps == 0.0f)
         return;
@@ -620,6 +639,22 @@ bool ViewportWindow::event(QEvent* event)
     case QEvent::UpdateRequest:
         renderNow();
         return true;
+    // Trackpad gestures: a pinch zooms, a two-finger double tap frames the selection.
+    case QEvent::NativeGesture:
+        if (m_viewport) {
+            auto* gesture = static_cast<QNativeGestureEvent*>(event);
+            if (gesture->gestureType() == Qt::ZoomNativeGesture) {
+                const float scale = float(gesture->value());
+                if (m_controller.edit([&](mishmesh::Document& document) { return (*m_viewport)->pinch(document, scale); }))
+                    scheduleRender();
+                return true;
+            }
+            if (gesture->gestureType() == Qt::SmartZoomNativeGesture) {
+                frameSelection();
+                return true;
+            }
+        }
+        break;
     // Switching away while flying keeps the view where it got to.
     case QEvent::FocusOut:
         if (m_flying && m_viewport) {

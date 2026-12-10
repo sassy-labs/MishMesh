@@ -125,6 +125,8 @@ signals:
     void viewChanged();
     // The view's label was clicked: a menu of views should open at `global`.
     void viewMenuRequested(const QPoint& global);
+    // A right click while nothing is in progress (a right click cancels drags and tools).
+    void contextMenuRequested(const QPoint& global);
     // The corner button was clicked.
     void cornerButtonClicked();
     // Fly mode started or ended.

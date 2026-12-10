@@ -13,6 +13,7 @@ mod document;
 mod duplicate;
 mod edit_mode;
 mod extensions;
+mod images;
 mod import;
 mod inspector;
 mod occlusion;

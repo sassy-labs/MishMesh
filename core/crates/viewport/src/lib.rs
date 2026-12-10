@@ -1219,6 +1219,39 @@ impl Viewport {
         true
     }
 
+    /// A trackpad's two-finger move of `dx`, `dy` pixels: pans the view (with `orbit`, Option
+    /// held, turns it), or the UV editor's. While a drag, tool or flight runs it's the wheel's
+    /// instead (proportional editing's radius, flying speed), `dy` a notch per 120 pixels.
+    pub fn scroll(&mut self, document: &mut Document, dx: f32, dy: f32, orbit: bool) -> bool {
+        let size = self.extent();
+        if self.uv.on {
+            self.uv.scroll(size, Vec2::new(dx, dy));
+            return true;
+        }
+        if !self.idle() {
+            return self.controller.wheel(document, dy / 120.0);
+        }
+        self.controller.scroll(size, Vec2::new(dx, dy), orbit);
+        true
+    }
+
+    /// A trackpad pinch: `scale` is how much closer, 0.1 for 10%. During a drag or tool it's
+    /// the wheel's (proportional editing's radius grows as the fingers part).
+    pub fn pinch(&mut self, document: &mut Document, scale: f32) -> bool {
+        let steps = (1.0 + scale).max(1e-3).ln() / 1.1f32.ln();
+        if self.uv.on {
+            let size = self.extent();
+            self.uv.wheel(size, steps);
+            return true;
+        }
+        if !self.idle() {
+            return self.controller.wheel(document, steps);
+        }
+        self.controller.leave_camera();
+        self.controller.camera.zoom(steps);
+        true
+    }
+
     pub fn grid_visible(&self) -> bool {
         self.grid
     }
@@ -1313,6 +1346,12 @@ impl Viewport {
 
     pub fn flying(&self) -> bool {
         self.controller.flying()
+    }
+
+    /// Whether no drag or modal tool is running: a right click then is the frontend's (its
+    /// context menu), not a cancel.
+    pub fn idle(&self) -> bool {
+        self.controller.idle() && !self.controller.flying()
     }
 
     /// A fly key ([`fly_keys`]) going down or up. Returns whether flying took it (redraw).

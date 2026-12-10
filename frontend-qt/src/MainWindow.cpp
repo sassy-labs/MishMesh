@@ -1,5 +1,6 @@
 #include "MainWindow.hpp"
 #include "ToolOptions.hpp"
+#include "ViewportMenu.hpp"
 #include "DockGrips.hpp"
 #include "ToolShelf.hpp"
 
@@ -284,17 +285,27 @@ void MainWindow::buildMenus()
             {QStringLiteral("jpeg"), tr("JPEG (images without transparency)")},
             {QStringLiteral("webp"), tr("WebP (lossless, EXT_texture_webp)")},
         };
+        // Encoding takes a while with many large images: on other threads, its progress in the
+        // tool bar's status, cancellable there, and one undo step when it's done.
         for (const auto& [format, label] : formats)
             convert->addAction(label, this, [this, format] {
-                m_controller->run(QStringLiteral("image.convert"), {{QStringLiteral("format"), format}});
+                const QByteArray args = QJsonDocument(QJsonObject{{QStringLiteral("format"), format}})
+                                            .toJson(QJsonDocument::Compact);
+                try {
+                    m_controller->startTask(mishmesh::start_image_conversion(m_controller->document(),
+                                                                             args.toStdString()));
+                } catch (const rust::Error& e) {
+                    emit m_controller->error(QString::fromUtf8(e.what()));
+                }
             });
         connect(convert, &QMenu::aboutToShow, this, [this, convert] {
             const bool any = !QJsonDocument::fromJson(
                                    mishmesh::toQString(m_controller->document().rows("Image")).toUtf8())
                                    .array()
                                    .isEmpty();
+            // One task at a time.
             for (QAction* action : convert->actions())
-                action->setEnabled(any);
+                action->setEnabled(any && !m_controller->hasTask());
         });
     }
     // Commands fill it (Remove Unused Objects), as in Blender's File → Clean Up.
@@ -422,8 +433,9 @@ void MainWindow::buildMenus()
         viewpoint->addSeparator();
         // Framing: Blender's numpad period and Home, and F as Unity and Unreal frame the
         // selection; orbiting around the selection (Blender has no key for it) on Option+F.
-        viewpoint->addAction(tr("Frame &Selected"), this, [this] { m_viewports->activeViewport()->frameSelection(); })
-            ->setShortcuts({QKeySequence(Qt::Key_F), key(Qt::Key_Period, Qt::KeypadModifier)});
+        m_frame = viewpoint->addAction(tr("Frame &Selected"), this,
+                                       [this] { m_viewports->activeViewport()->frameSelection(); });
+        m_frame->setShortcuts({QKeySequence(Qt::Key_F), key(Qt::Key_Period, Qt::KeypadModifier)});
         viewpoint->addAction(tr("Frame &All"), this, [this] { m_viewports->activeViewport()->frameScene(); })
             ->setShortcuts(keysFor({QKeySequence(Qt::Key_Home)}, {QKeySequence(Qt::SHIFT | Qt::Key_F)}));
         viewpoint->addAction(tr("Orbit Around Se&lection"), this,
@@ -947,6 +959,7 @@ void MainWindow::buildPanels()
     if (m_viewports) {
         connect(m_bottomPanel, &QAction::toggled, m_viewports, [this](bool shown) { m_viewports->setBottomPanelHidden(!shown); });
         connect(m_viewports, &ViewportArea::bottomPanelRequested, m_bottomPanel, &QAction::trigger);
+        connect(m_viewports, &ViewportArea::contextMenuRequested, this, &MainWindow::viewportMenu);
     }
 }
 
@@ -1967,4 +1980,44 @@ void MainWindow::showForScreenshot(const QString& node, const QString& assetTabl
             m_viewports->showUvEditor(m_viewports->viewport(int(m_viewports->viewportLayout()) - 1));
     }
     updateActions();
+}
+
+void MainWindow::viewportMenu(const QPoint& global)
+{
+    updateActions();
+    const mishmesh::Document& document = m_controller->document();
+    // Command ids, "copy", "paste" and "frame" for the Edit and View menus' own, "|" a separator.
+    QStringList items;
+    const bool brushes = document.checked_command("mesh.sculpt") || document.checked_command("mesh.weight_paint");
+    if (brushes)
+        items = {QStringLiteral("|"), QStringLiteral("mesh.sculpt"), QStringLiteral("mesh.weight_paint")};
+    else if (document.checked_command("mesh.edit"))
+        items = QStringLiteral("mesh.extrude mesh.inset mesh.bevel mesh.loop_cut mesh.knife mesh.bisect | "
+                               "mesh.dissolve mesh.delete mesh.separate | mesh.select_all mesh.select_none | "
+                               "mesh.proportional frame | mesh.edit")
+                    .split(u' ');
+    else
+        items = QStringLiteral("copy paste node.duplicate node.duplicate_linked node.delete | node.join "
+                               "node.separate node.origin_to_geometry | frame mesh.edit")
+                    .split(u' ');
+    QList<QAction*> shown; // nullptr: a separator
+    if (brushes)
+        shown = m_sculptTools; // the brushes, then the ways back
+    for (const QString& item : std::as_const(items)) {
+        QAction* action = item == u"|"       ? nullptr
+                          : item == u"copy"  ? m_copy
+                          : item == u"paste" ? m_paste
+                          : item == u"frame" ? m_frame
+                                             : m_commands.value(item);
+        if (item == u"|") {
+            if (!shown.isEmpty() && shown.last())
+                shown << nullptr;
+        } else if (action && action->isVisible()) {
+            shown << action;
+        }
+    }
+    while (!shown.isEmpty() && !shown.last())
+        shown.removeLast();
+    auto* menu = new ViewportMenu(shown, ViewportMenu::menuBarEntries(menuBar()->actions()), this);
+    menu->popup(global);
 }

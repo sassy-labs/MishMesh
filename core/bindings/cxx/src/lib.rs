@@ -20,9 +20,9 @@ use std::sync::Arc;
 
 use mishmesh_document::Node;
 use mishmesh_runtime::math::euler_degrees_from_quat;
-use mishmesh_runtime::occlusion;
 use mishmesh_runtime::progress::Progress;
 use mishmesh_runtime::{OutlinerKind, SelectMode, pack, unpack};
+use mishmesh_runtime::{images, occlusion};
 use mishmesh_store::{Handle, Read};
 use mishmesh_viewport::{Button, GizmoMode, Modifiers, NativeSurface};
 
@@ -417,6 +417,10 @@ mod ffi {
             args_json: &str,
         ) -> Result<Box<Task>>;
 
+        /// Starts converting several images, or every one (`image.convert`'s arguments without
+        /// `image`), on other threads. Throws if the arguments are wrong. Model thread.
+        fn start_image_conversion(document: &Document, args_json: &str) -> Result<Box<Task>>;
+
         /// Whether objects of `table` have previews.
         fn previewable(table: &str) -> bool;
 
@@ -503,6 +507,9 @@ mod ffi {
         /// The running modal tool's value (ADR-0049), as JSON: `{"label", "kind", "value",
         /// "typed"?, "valid"}`; empty when no tool with a value runs.
         fn tool_value(self: &Viewport) -> String;
+        /// Whether no drag, modal tool or flight is running, so a right click may open the
+        /// view's context menu rather than cancel something.
+        fn idle(self: &Viewport) -> bool;
         /// Typing while a modal tool runs: `text` adds to the typed value, `erase` takes back a
         /// character. Returns whether the tool took it (redraw); if not, the key is the app's.
         fn type_value(
@@ -523,6 +530,18 @@ mod ffi {
 
         /// Wheel notches (positive zooms in, or sizes a running tool); returns whether to redraw.
         fn wheel(self: &mut Viewport, document: &mut Document, steps: f32) -> bool;
+        /// A trackpad's two-finger move, in physical pixels: pans, or with `orbit` turns, the
+        /// view (the wheel's while a drag or tool runs). Returns whether to redraw.
+        fn scroll(
+            self: &mut Viewport,
+            document: &mut Document,
+            dx: f32,
+            dy: f32,
+            orbit: bool,
+        ) -> bool;
+        /// A trackpad pinch, `scale` 0.1 for 10% closer: zooms (the wheel's while a drag or
+        /// tool runs). Returns whether to redraw.
+        fn pinch(self: &mut Viewport, document: &mut Document, scale: f32) -> bool;
 
         fn grid_visible(self: &Viewport) -> bool;
         /// Shows or hides the ground grid; returns whether that changed (redraw if so).
@@ -705,57 +724,41 @@ impl From<mishmesh_viewport::Error> for BridgeError {
     }
 }
 
-/// A bake traced on another thread (see `Gpu::start_occlusion_bake`).
+/// What a task leaves to do on the model thread once its thread is done: put its result into
+/// the document.
+type Apply = Box<dyn FnOnce(&mut mishmesh_store::Transaction<'_>) -> Result<(), String> + Send>;
+
+/// Work on another thread (see `Gpu::start_occlusion_bake`, `start_image_conversion`): the
+/// thread returns what's left to apply, or `None` if it was cancelled.
 pub struct Task {
     label: String,
     outcome: String,
+    undo: String,
     progress: Arc<Progress>,
-    job: Arc<occlusion::Job>,
-    thread: Option<std::thread::JoinHandle<Option<Vec<f32>>>>,
-}
-
-impl Gpu {
-    fn start_occlusion_bake(
-        &self,
-        document: &Document,
-        args_json: &str,
-    ) -> Result<Box<Task>, String> {
-        let args: serde_json::Value =
-            serde_json::from_str(args_json).map_err(|e| format!("bake arguments: {e}"))?;
-        let job = document
-            .doc_mut()
-            .with_scratch(|tx| occlusion::Job::prepare(tx, &args))
-            .map_err(|e| e.to_string())?;
-        let job = Arc::new(job);
-        let progress = Arc::new(Progress::new());
-        let tracer = self.0.tracer();
-        let thread = std::thread::Builder::new()
-            .name("bake".into())
-            .spawn({
-                let (job, progress) = (job.clone(), progress.clone());
-                move || {
-                    tracer.trace(&job, &progress).unwrap_or_else(|error| {
-                        eprintln!("baking on the CPU: the GPU failed ({error})");
-                        job.trace(&progress)
-                    })
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        let (label, outcome) = match job.kind {
-            occlusion::Kind::Occlusion => ("Baking Ambient Occlusion", "Ambient Occlusion Baked"),
-            occlusion::Kind::Thickness => ("Baking Thickness", "Thickness Baked"),
-        };
-        Ok(Box::new(Task {
-            label: label.into(),
-            outcome: outcome.into(),
-            progress,
-            job,
-            thread: Some(thread),
-        }))
-    }
+    thread: Option<std::thread::JoinHandle<Option<Apply>>>,
 }
 
 impl Task {
+    fn spawn(
+        label: &str,
+        outcome: &str,
+        undo: &str,
+        progress: Arc<Progress>,
+        work: impl FnOnce() -> Option<Apply> + Send + 'static,
+    ) -> Result<Box<Task>, String> {
+        let thread = std::thread::Builder::new()
+            .name(label.into())
+            .spawn(work)
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(Task {
+            label: label.into(),
+            outcome: outcome.into(),
+            undo: undo.into(),
+            progress,
+            thread: Some(thread),
+        }))
+    }
+
     fn label(&self) -> String {
         self.label.clone()
     }
@@ -780,14 +783,11 @@ impl Task {
         let Some(thread) = self.thread.take() else {
             return Ok(false);
         };
-        let Some(values) = thread.join().map_err(|_| "the bake failed".to_owned())? else {
+        let failed = format!("{} failed", self.label);
+        let Some(apply) = thread.join().map_err(|_| failed)? else {
             return Ok(false);
         };
-        let job = &self.job;
-        document
-            .doc_mut()
-            .try_transaction(job.label(), |tx| job.finish(tx, &values))
-            .map_err(|e| e.to_string())?;
+        document.doc_mut().try_transaction(&self.undo, apply)?;
         Ok(true)
     }
 }
@@ -799,6 +799,60 @@ impl Drop for Task {
             let _ = thread.join();
         }
     }
+}
+
+impl Gpu {
+    fn start_occlusion_bake(
+        &self,
+        document: &Document,
+        args_json: &str,
+    ) -> Result<Box<Task>, String> {
+        let args: serde_json::Value =
+            serde_json::from_str(args_json).map_err(|e| format!("bake arguments: {e}"))?;
+        let job = document
+            .doc_mut()
+            .with_scratch(|tx| occlusion::Job::prepare(tx, &args))
+            .map_err(|e| e.to_string())?;
+        let progress = Arc::new(Progress::new());
+        let tracer = self.0.tracer();
+        let (label, outcome) = match job.kind {
+            occlusion::Kind::Occlusion => ("Baking Ambient Occlusion", "Ambient Occlusion Baked"),
+            occlusion::Kind::Thickness => ("Baking Thickness", "Thickness Baked"),
+        };
+        let undo = job.label();
+        Task::spawn(label, outcome, undo, progress.clone(), move || {
+            let values = tracer.trace(&job, &progress).unwrap_or_else(|error| {
+                eprintln!("baking on the CPU: the GPU failed ({error})");
+                job.trace(&progress)
+            })?;
+            Some(Box::new(move |tx: &mut mishmesh_store::Transaction<'_>| {
+                job.finish(tx, &values).map_err(|e| e.to_string())
+            }) as Apply)
+        })
+    }
+}
+
+fn start_image_conversion(document: &Document, args_json: &str) -> Result<Box<Task>, String> {
+    let args: serde_json::Value =
+        serde_json::from_str(args_json).map_err(|e| format!("conversion arguments: {e}"))?;
+    let job = document
+        .doc_mut()
+        .with_scratch(|tx| images::ConvertJob::prepare(tx, &args))
+        .map_err(|e| e.to_string())?;
+    let progress = Arc::new(Progress::new());
+    let work = progress.clone();
+    Task::spawn(
+        "Converting Images",
+        "Images Converted",
+        "Convert Images",
+        progress,
+        move || {
+            let encoded = job.encode(&work)?;
+            Some(Box::new(move |tx: &mut mishmesh_store::Transaction<'_>| {
+                job.finish(tx, encoded).map_err(|e| e.to_string())
+            }) as Apply)
+        },
+    )
 }
 
 fn document_stats(document: &Document) -> String {
@@ -1019,6 +1073,14 @@ impl Viewport {
         self.0.wheel(&mut document.doc_mut(), steps)
     }
 
+    fn scroll(&mut self, document: &mut Document, dx: f32, dy: f32, orbit: bool) -> bool {
+        self.0.scroll(&mut document.doc_mut(), dx, dy, orbit)
+    }
+
+    fn pinch(&mut self, document: &mut Document, scale: f32) -> bool {
+        self.0.pinch(&mut document.doc_mut(), scale)
+    }
+
     fn grid_visible(&self) -> bool {
         self.0.grid_visible()
     }
@@ -1144,6 +1206,10 @@ impl Viewport {
 
     fn flying(&self) -> bool {
         self.0.flying()
+    }
+
+    fn idle(&self) -> bool {
+        self.0.idle()
     }
 
     fn fly_key(&mut self, key: u8, down: bool) -> bool {

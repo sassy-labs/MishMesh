@@ -70,6 +70,7 @@ signals:
     void orientationChanged(bool local);
     void layoutChanged(ViewportArea::Layout layout);
     void bottomPanelRequested();
+    void contextMenuRequested(const QPoint& global);
 
 private:
     void activate(int index);

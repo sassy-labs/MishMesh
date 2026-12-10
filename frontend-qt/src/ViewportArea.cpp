@@ -59,6 +59,7 @@ ViewportArea::ViewportArea(const mishmesh::Gpu& gpu, DocumentController& control
         });
         connect(viewport, &ViewportWindow::activated, this, [this, index] { activate(index); });
         connect(viewport, &ViewportWindow::cornerButtonClicked, this, &ViewportArea::bottomPanelRequested);
+        connect(viewport, &ViewportWindow::contextMenuRequested, this, &ViewportArea::contextMenuRequested);
         connect(viewport, &ViewportWindow::viewChanged, this, [this, index] { updateHeader(index); });
         updateHeader(index);
     }

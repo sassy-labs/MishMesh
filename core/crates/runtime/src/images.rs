@@ -20,6 +20,7 @@ use mishmesh_store::{Handle, Read, Transaction};
 use serde_json::{Value, json};
 
 use crate::command::{Command, CommandError, CommandInfo, Context, Registry, handle_arg};
+use crate::progress::Progress;
 
 pub(crate) fn register(registry: &mut Registry) {
     registry.register(Convert);
@@ -274,32 +275,141 @@ impl Command for Convert {
             return Ok(());
         }
         // Several, or every image.
-        let images: Vec<Handle<Image>> = match args.get("images").and_then(Value::as_array) {
+        let job = ConvertJob::prepare(tx, args)?;
+        let encoded = job.encode(&Progress::new()).unwrap_or_default();
+        job.finish(tx, encoded)
+    }
+}
+
+/// Converting several images, or every one (`image.convert` without `image`), in three parts so
+/// the slow middle one, encoding, can run on other threads while the document stays usable.
+pub struct ConvertJob {
+    format: Format,
+    quality: u8,
+    images: Vec<(Handle<Image>, Arc<Vec<u8>>, Format)>,
+}
+
+/// An image's new bytes, or `None` to leave them as they were.
+pub type Encoded = Vec<(Handle<Image>, Option<Vec<u8>>)>;
+
+impl ConvertJob {
+    /// Reads the images and the arguments. Model thread.
+    pub fn prepare(read: &impl Read, args: &Value) -> Result<Self, CommandError> {
+        let format = args
+            .get("format")
+            .and_then(Value::as_str)
+            .and_then(Format::parse)
+            .ok_or_else(|| {
+                CommandError::InvalidArguments("`format` must be png, jpeg or webp".into())
+            })?;
+        let quality = args
+            .get("quality")
+            .and_then(Value::as_u64)
+            .map_or(90, |q| q.clamp(1, 100) as u8);
+        let handles: Vec<Handle<Image>> = match args.get("images").and_then(Value::as_array) {
             Some(ids) => ids
                 .iter()
                 .map(|id| handle_arg(&json!({ "image": id }), "image"))
                 .collect::<Result<_, _>>()?,
-            None => tx.rows::<Image>().collect(),
+            None => read.rows::<Image>().collect(),
         };
-        for image in images {
+        // Images it can't place in a format (KTX2) are passed over.
+        let images = handles
+            .into_iter()
+            .filter(|&image| read.contains(image))
+            .filter_map(|image| {
+                let had = format_of(read, image)?;
+                Some((image, read.get(Image::DATA, image).ok()?.clone(), had))
+            })
+            .collect();
+        Ok(Self {
+            format,
+            quality,
+            images,
+        })
+    }
+
+    /// How many images it looks at.
+    pub fn len(&self) -> usize {
+        self.images.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty()
+    }
+
+    /// Encodes the images, on as many threads as there are cores. `None` if cancelled. Any
+    /// thread.
+    pub fn encode(&self, progress: &Progress) -> Option<Encoded> {
+        progress.start(self.images.len() as u64);
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(self.images.len().max(1));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut encoded: Encoded = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut done = Vec::new();
+                        loop {
+                            if progress.cancelled() {
+                                break;
+                            }
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some((image, data, had)) = self.images.get(i) else {
+                                break;
+                            };
+                            done.push((*image, self.encode_one(data, *had)));
+                            progress.advance(1);
+                        }
+                        done
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|w| w.join().unwrap_or_default())
+                .collect()
+        });
+        if progress.cancelled() {
+            return None;
+        }
+        // In the document's order, whichever thread finished first.
+        let order: std::collections::HashMap<Handle<Image>, usize> = self
+            .images
+            .iter()
+            .enumerate()
+            .map(|(i, (h, ..))| (*h, i))
+            .collect();
+        encoded.sort_by_key(|(h, _)| order[h]);
+        Some(encoded)
+    }
+
+    fn encode_one(&self, data: &[u8], had: Format) -> Option<Vec<u8>> {
+        if had == self.format {
+            return None;
+        }
+        let pixels = image::load_from_memory(data).ok()?;
+        // JPEG would lose the transparency.
+        if self.format == Format::Jpeg && transparent(&pixels) {
+            return None;
+        }
+        encode(&pixels, self.format, self.quality).ok()
+    }
+
+    /// Puts the encoded images into the document and points their textures at them. Images
+    /// deleted meanwhile are passed over. Model thread.
+    pub fn finish(&self, tx: &mut Transaction<'_>, encoded: Encoded) -> Result<(), CommandError> {
+        for (image, data) in encoded {
             if !tx.contains(image) {
                 continue;
             }
-            match format_of(tx, image) {
+            match data {
+                Some(data) => store(tx, image, data, self.format)?,
+                None if format_of(tx, image) == Some(self.format) => {}
                 None => continue,
-                Some(had) if had == format => {}
-                Some(_) => {
-                    let Ok(pixels) = decode(tx, image) else {
-                        continue;
-                    };
-                    if format == Format::Jpeg && transparent(&pixels) {
-                        continue;
-                    }
-                    let data = encode(&pixels, format, quality)?;
-                    store(tx, image, data, format)?;
-                }
             }
-            retarget_textures(tx, image, format);
+            retarget_textures(tx, image, self.format);
         }
         Ok(())
     }

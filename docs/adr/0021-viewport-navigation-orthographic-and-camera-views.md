@@ -92,3 +92,8 @@ by the core.
 - Decision 1's roll is no longer only for scene cameras: since ADR-0056 the arcball keeps a roll in ordinary views, and turning to an axis view eases it away.
 - The navigation cube also turns to the opposite side when the face already looked from is clicked, and its turns level the roll (ADR-0056).
 - Still open: auto-perspective, locking a camera to the view, and orthographic splats.
+- On a trackpad (or Magic Mouse), scrolling no longer zooms: two fingers pan the view, as in
+  Reality Composer, and with Option orbit it; pinching zooms, and a two-finger double tap frames
+  the selection. Scroll events that come in phases with pixel deltas count as the trackpad's; a
+  mouse wheel still zooms. While a drag, tool or flight runs, both are the wheel's as before
+  (proportional editing's radius, flying speed). The UV editor pans and zooms the same way.

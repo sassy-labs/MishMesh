@@ -62,3 +62,11 @@ thickness. MishMesh could rebake textures between UV sets (ADR-0023) but not mak
 
 - Retitled: occlusion traces on the GPU (decision 2), with the CPU as the fallback and for the command.
 - Rapier, which builds on parry, is now a dependency (ADR-0029), but the baker keeps its own BVH, which the GPU tracer mirrors.
+
+## Updates, 2026-12-10
+
+- The background task is no longer the bake's alone: a task's thread hands back what's left to
+  apply on the model thread, so other slow work shares the tool bar's progress, cancelling and
+  one-undo-step ending. File → Convert Images To is the second: it reads the images, encodes them
+  on every core, and puts them back as "Convert Images" (images deleted meanwhile are passed
+  over). The `image.convert` command still converts at once, through the same job.

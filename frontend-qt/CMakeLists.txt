@@ -112,12 +112,14 @@ qt_add_executable(mishmesh-qt
     src/ToolShelf.cpp
     src/FloatingPalette.cpp
     src/ToolOptions.cpp
+    src/ViewportMenu.cpp
     src/DockGrips.cpp
     src/ExportDialog.cpp
     src/AdjustPanel.hpp
     src/ToolShelf.hpp
     src/FloatingPalette.hpp
     src/ToolOptions.hpp
+    src/ViewportMenu.hpp
     src/DockGrips.hpp
     src/ExportDialog.hpp
     src/MainWindow.cpp

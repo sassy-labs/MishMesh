@@ -1077,8 +1077,21 @@ impl Controller {
         self.last_move = Vec3::ZERO;
     }
 
+    /// A trackpad's two-finger move of `delta` pixels while nothing else is going on: the view
+    /// pans with the fingers, as in Reality Composer, or with `orbit` (Option) turns.
+    pub fn scroll(&mut self, size: Vec2, delta: Vec2, orbit: bool) {
+        self.leave_camera();
+        if orbit {
+            self.turn = None;
+            let centre = size * 0.5;
+            self.orbit(centre, centre + delta, size);
+        } else {
+            self.camera.pan(delta.x, delta.y, size.y);
+        }
+    }
+
     /// Whether no drag or modal tool is running.
-    pub(crate) fn idle(&self) -> bool {
+    pub fn idle(&self) -> bool {
         matches!(self.gesture, Gesture::Idle)
     }
 
@@ -2132,6 +2145,19 @@ mod tests {
         ctrl: false,
         alt: false,
     };
+
+    #[test]
+    fn two_fingers_pan_and_with_option_orbit() {
+        let (_, mut controller, _) = setup();
+        let (target, yaw) = (controller.camera.target, controller.camera.yaw);
+        // Fingers to the right: the scene follows them, so the target goes left.
+        controller.scroll(SIZE, Vec2::new(40.0, 0.0), false);
+        let moved = controller.camera.target - target;
+        assert!(moved.x < 0.0 && moved.y.abs() < 1e-6, "{moved}");
+        assert_eq!(controller.camera.yaw, yaw);
+        controller.scroll(SIZE, Vec2::new(40.0, 0.0), true);
+        assert_ne!(controller.camera.yaw, yaw);
+    }
 
     /// A document with one 2 × 2 quad facing +Z at the origin, seen from +Z.
     fn setup() -> (Document, Controller, Handle<Node>) {
