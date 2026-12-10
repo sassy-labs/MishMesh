@@ -389,6 +389,20 @@ void MainWindow::buildMenus()
         viewpoint->addAction(tr("Orbit Around Se&lection"), this,
                              [this] { m_viewports->activeViewport()->centerOnSelection(); })
             ->setShortcut(QKeySequence(Qt::ALT | Qt::Key_F));
+        // How dragging orbits every view (ADR-0056), remembered between sessions as Blender's
+        // Orbit Method preference: the turntable keeps +Y up, the arcball tumbles and rolls.
+        auto* arcball = viewpoint->addAction(tr("Arc&ball Orbiting"), this, [this](bool on) {
+            QSettings().setValue(QStringLiteral("arcballOrbit"), on);
+            for (int i = 0; i < 4; ++i)
+                m_viewports->viewport(i)->setArcball(on);
+        });
+        arcball->setCheckable(true);
+        arcball->setToolTip(tr("Dragging tumbles the view freely, rolling it near the edges, instead of keeping +Y up"));
+        if (QSettings().value(QStringLiteral("arcballOrbit"), false).toBool()) {
+            arcball->setChecked(true);
+            for (int i = 0; i < 4; ++i)
+                m_viewports->viewport(i)->setArcball(true);
+        }
         viewpoint->addSeparator();
         auto* orthographic = viewpoint->addAction(tr("&Orthographic"), this, [this](bool on) {
             m_viewports->activeViewport()->lookThrough(0);

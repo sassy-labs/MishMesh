@@ -121,6 +121,13 @@ void ViewportWindow::setGridVisible(bool visible)
         scheduleRender();
 }
 
+void ViewportWindow::setArcball(bool arcball)
+{
+    m_arcball = arcball;
+    if (m_viewport)
+        (*m_viewport)->set_arcball(arcball);
+}
+
 void ViewportWindow::setSceneLights(bool on)
 {
     m_sceneLights = on;
@@ -622,6 +629,7 @@ void ViewportWindow::ensureViewport()
         (*m_viewport)->frame_scene(m_controller.document());
         (*m_viewport)->set_gizmo_mode(static_cast<uint8_t>(m_gizmoMode));
         (*m_viewport)->set_grid_visible(m_gridVisible);
+        (*m_viewport)->set_arcball(m_arcball);
         (*m_viewport)->set_scene_lights(m_sceneLights);
         (*m_viewport)->set_wireframe(m_wireframe);
         (*m_viewport)->set_wireframe_only(m_wireframeOnly);

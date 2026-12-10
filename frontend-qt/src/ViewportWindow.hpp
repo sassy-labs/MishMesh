@@ -36,6 +36,11 @@ public:
     bool isGridVisible() const { return m_gridVisible; }
     void setGridVisible(bool visible);
 
+    // Arcball orbiting (ADR-0056): dragging tumbles and rolls the view freely, rather than
+    // turning it about +Y.
+    bool isArcball() const { return m_arcball; }
+    void setArcball(bool arcball);
+
     // What lights the scene: the document's punctual lights and the studio environment.
     bool sceneLights() const { return m_sceneLights; }
     void setSceneLights(bool on);
@@ -142,6 +147,7 @@ private:
     bool m_renderScheduled = false;
     GizmoMode m_gizmoMode = Move;
     bool m_gridVisible = true;
+    bool m_arcball = false;
     bool m_sceneLights = true;
     bool m_wireframe = false;
     bool m_wireframeOnly = false;

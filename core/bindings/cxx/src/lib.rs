@@ -527,6 +527,8 @@ mod ffi {
         fn grid_visible(self: &Viewport) -> bool;
         /// Shows or hides the ground grid; returns whether that changed (redraw if so).
         fn set_grid_visible(self: &mut Viewport, visible: bool) -> bool;
+        /// Makes orbiting arcball (tumbling and rolling the view freely) or turntable (+Y up).
+        fn set_arcball(self: &mut Viewport, arcball: bool);
 
         /// Whether the document's punctual lights light the scene.
         fn scene_lights(self: &Viewport) -> bool;
@@ -1013,6 +1015,10 @@ impl Viewport {
 
     fn set_grid_visible(&mut self, visible: bool) -> bool {
         self.0.set_grid_visible(visible)
+    }
+
+    fn set_arcball(&mut self, arcball: bool) {
+        self.0.set_arcball(arcball);
     }
 
     fn scene_lights(&self) -> bool {

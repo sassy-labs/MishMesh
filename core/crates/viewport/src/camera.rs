@@ -4,7 +4,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec4};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrbitCamera {
@@ -194,6 +194,46 @@ impl OrbitCamera {
         self.pitch = (self.pitch + dy * ORBIT_SPEED).clamp(-FRAC_PI_2, FRAC_PI_2);
     }
 
+    /// The camera's orientation: turns -Z to where it looks and +Y to the screen's up.
+    pub fn orientation(&self) -> Quat {
+        Quat::from_euler(EulerRot::YXZ, self.yaw, -self.pitch, self.roll)
+    }
+
+    /// Sets yaw, pitch and roll from an orientation (see [`OrbitCamera::orientation`]).
+    pub fn set_orientation(&mut self, orientation: Quat) {
+        let (yaw, pitch, roll) = orientation.normalize().to_euler(EulerRot::YXZ);
+        (self.yaw, self.pitch, self.roll) = (yaw, -pitch, roll);
+    }
+
+    /// Arcball orbiting (ADR-0056): turns the scene about the target as if the pointer, moving
+    /// from `from` to `to` (pixels in a view `size` big), dragged a ball filling the view. Near
+    /// the middle that tumbles it freely; around the edge it rolls the view about its own axis.
+    /// Nothing stays level: the roll it leaves is kept. Near the middle it turns as fast as the
+    /// turntable [`OrbitCamera::orbit`].
+    pub fn arcball(&mut self, from: Vec2, to: Vec2, size: Vec2) {
+        let radius = (size.min_element() * 0.5).max(1.0);
+        // On the ball, in view space (x right, y up, z towards the eye); outside it, on a
+        // hyperbolic sheet that meets it smoothly (Holroyd), so the edge doesn't snap.
+        let on_ball = |pixel: Vec2| {
+            let v = Vec2::new(pixel.x - size.x * 0.5, size.y * 0.5 - pixel.y) / radius;
+            let d2 = v.length_squared();
+            let z = if d2 <= 0.5 {
+                (1.0 - d2).sqrt()
+            } else {
+                0.5 / d2.sqrt()
+            };
+            Vec3::new(v.x, v.y, z).normalize()
+        };
+        let (a, b) = (on_ball(from), on_ball(to));
+        if a.distance_squared(b) < 1e-12 {
+            return;
+        }
+        let (axis, angle) = Quat::from_rotation_arc(a, b).to_axis_angle();
+        // The scene turns by that much in view space, so the camera turns the other way.
+        let turn = Quat::from_axis_angle(axis, angle * ORBIT_SPEED * radius);
+        self.set_orientation(self.orientation() * turn.inverse());
+    }
+
     /// Moves the target with the cursor: a drag of `dx`, `dy` pixels in a viewport `height`
     /// pixels tall moves the scene under the cursor by that much at the target's depth.
     pub fn pan(&mut self, dx: f32, dy: f32, height: f32) {
@@ -282,6 +322,65 @@ mod tests {
                 "{ndc}"
             );
         }
+    }
+
+    #[test]
+    fn the_orientation_agrees_with_yaw_pitch_and_roll() {
+        let camera = OrbitCamera {
+            yaw: 0.7,
+            pitch: -0.4,
+            roll: 0.3,
+            ..OrbitCamera::default()
+        };
+        let q = camera.orientation();
+        assert!((q * Vec3::Z).distance(camera.back()) < 1e-5);
+        assert!((q * Vec3::Y).distance(camera.up()) < 1e-5);
+        let mut again = OrbitCamera::default();
+        again.set_orientation(q);
+        assert!((again.yaw - 0.7).abs() < 1e-5);
+        assert!((again.pitch + 0.4).abs() < 1e-5);
+        assert!((again.roll - 0.3).abs() < 1e-5);
+    }
+
+    #[test]
+    fn arcball_tumbles_in_the_middle_and_rolls_at_the_edge() {
+        let size = Vec2::new(800.0, 600.0);
+        let middle = size * 0.5;
+        // From a level view, a small drag right from the middle turns like the turntable,
+        // without rolling.
+        let level = OrbitCamera {
+            pitch: 0.0,
+            ..OrbitCamera::default()
+        };
+        let (mut arcball, mut turntable) = (level, level);
+        arcball.arcball(middle, middle + Vec2::new(10.0, 0.0), size);
+        turntable.orbit(10.0, 0.0);
+        assert!(arcball.eye().distance(turntable.eye()) < 1e-3);
+        assert!(arcball.roll.abs() < 1e-4);
+        // Dragging down about half a turn goes on over the top: it isn't stopped at straight
+        // down, and leaves the view upside down.
+        let mut over = OrbitCamera::default();
+        for _ in 0..20 {
+            over.arcball(middle, middle - Vec2::new(0.0, 20.0), size);
+        }
+        assert!(over.up().y < 0.0, "upside down: {}", over.up());
+        // Around the edge, the view mostly rolls about its own axis: up turns much more than the
+        // eye moves.
+        let mut rolled = OrbitCamera::default();
+        let (back, up) = (rolled.back(), rolled.up());
+        // Two points as far from the middle, an eighth of a turn apart.
+        let reach = size.y * 0.7;
+        let right = middle + Vec2::new(reach, 0.0);
+        let turned = middle + Vec2::new(1.0, 1.0).normalize() * reach;
+        rolled.arcball(right, turned, size);
+        let (moved, turned) = (
+            rolled.back().angle_between(back),
+            rolled.up().angle_between(up),
+        );
+        assert!(turned > 0.3 && moved < turned * 0.5, "{moved} {turned}");
+        // Turntable orbiting levels it again.
+        rolled.orbit(1.0, 0.0);
+        assert_eq!(rolled.roll, 0.0);
     }
 
     #[test]

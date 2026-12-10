@@ -262,6 +262,8 @@ pub(crate) struct Controller {
     /// Keys held now: Shift makes gizmo drags a tenth as fast, Ctrl snaps them.
     pub modifiers: Modifiers,
     pub orientation: Orientation,
+    /// Orbiting tumbles the view freely, rolling it too, instead of keeping +Y up (ADR-0056).
+    pub arcball: bool,
     /// The pointer as gizmo drags see it: it moves a tenth as far while Shift is held.
     pointer: Vec2,
     last_pointer: Vec2,
@@ -288,8 +290,12 @@ pub struct ToolValue {
 /// The view turning towards an axis view, a frame at a time.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Turn {
+    /// Yaw and pitch.
     from: (f32, f32),
     to: (f32, f32),
+    /// From a rolled view (arcball orbiting, ADR-0056), the orientations to ease between
+    /// instead, so the roll goes smoothly too.
+    tumble: Option<(Quat, Quat)>,
     /// 0 to 1.
     progress: f32,
 }
@@ -314,6 +320,7 @@ impl Default for Controller {
             preview_collapsed: false,
             modifiers: Modifiers::default(),
             orientation: Orientation::default(),
+            arcball: false,
             pointer: Vec2::ZERO,
             last_pointer: Vec2::ZERO,
             brush_hover: None,
@@ -345,10 +352,15 @@ impl Controller {
         let delta = (yaw - self.camera.yaw + std::f32::consts::PI)
             .rem_euclid(std::f32::consts::TAU)
             - std::f32::consts::PI;
-        self.camera.roll = 0.0;
+        let tumble = (self.camera.roll != 0.0).then(|| {
+            let mut level = self.camera;
+            (level.yaw, level.pitch, level.roll) = (yaw, pitch, 0.0);
+            (self.camera.orientation(), level.orientation())
+        });
         self.turn = Some(Turn {
             from: (self.camera.yaw, self.camera.pitch),
             to: (self.camera.yaw + delta, pitch),
+            tumble,
             progress: 0.0,
         });
     }
@@ -361,9 +373,17 @@ impl Controller {
         turn.progress = (turn.progress + 1.0 / TURN_FRAMES).min(1.0);
         let t = turn.progress;
         let eased = t * t * (3.0 - 2.0 * t);
-        self.camera.yaw = turn.from.0 + (turn.to.0 - turn.from.0) * eased;
-        self.camera.pitch = turn.from.1 + (turn.to.1 - turn.from.1) * eased;
+        match turn.tumble {
+            Some((from, to)) => self.camera.set_orientation(from.slerp(to, eased)),
+            None => {
+                self.camera.yaw = turn.from.0 + (turn.to.0 - turn.from.0) * eased;
+                self.camera.pitch = turn.from.1 + (turn.to.1 - turn.from.1) * eased;
+            }
+        }
         if t >= 1.0 {
+            // Exactly the axis view, level.
+            (self.camera.yaw, self.camera.pitch) = turn.to;
+            self.camera.roll = 0.0;
             self.turn = None;
             return false;
         }
@@ -1028,6 +1048,17 @@ impl Controller {
         !amounts.is_empty() && document.set_soft_amounts(&amounts)
     }
 
+    /// Orbits the camera for a drag from `from` to `to`: turntable, or arcball when that's
+    /// chosen (ADR-0056).
+    fn orbit(&mut self, from: Vec2, to: Vec2, size: Vec2) {
+        if self.arcball {
+            self.camera.arcball(from, to, size);
+        } else {
+            let delta = to - from;
+            self.camera.orbit(delta.x, delta.y);
+        }
+    }
+
     /// Where the pointer is, in pixels.
     pub fn pointer_pixel(&self) -> Vec2 {
         self.last_pointer
@@ -1580,12 +1611,11 @@ impl Controller {
                     return false;
                 }
                 *dragged = true;
-                let delta = pixel - *last;
-                *last = pixel;
+                let from = std::mem::replace(last, pixel);
                 self.turn = None;
                 self.cube_hot = None;
                 self.leave_camera();
-                self.camera.orbit(delta.x, delta.y);
+                self.orbit(from, pixel, size);
                 true
             }
             Gesture::Pending { start, shift } => {
@@ -1607,11 +1637,10 @@ impl Controller {
                 self.pointer_move(document, size, pixel)
             }
             Gesture::Orbit { last, .. } => {
-                let delta = pixel - *last;
-                *last = pixel;
+                let from = std::mem::replace(last, pixel);
                 self.turn = None;
                 self.leave_camera();
-                self.camera.orbit(delta.x, delta.y);
+                self.orbit(from, pixel, size);
                 true
             }
             Gesture::Pan { last, .. } => {
@@ -2304,6 +2333,37 @@ mod tests {
         assert!(controller.cancel(&mut document));
         assert!(controller.selection_region().is_none());
         assert_eq!(selected(&document).len(), 2, "Esc keeps what was painted");
+    }
+
+    #[test]
+    fn arcball_orbiting_rolls_and_turning_to_an_axis_levels_it_smoothly() {
+        let (mut document, mut controller, _) = setup();
+        controller.arcball = true;
+        // A left drag over empty space, round near the view's edge.
+        let middle = SIZE * 0.5;
+        let reach = SIZE.y * 0.45;
+        let start = middle + Vec2::new(reach, 0.0);
+        controller.pointer_down(&mut document, SIZE, start, Button::Left, NONE);
+        for step in 1..=8 {
+            let angle = step as f32 * 0.1;
+            let at = middle + Vec2::new(angle.cos(), angle.sin()) * reach;
+            controller.pointer_move(&mut document, SIZE, at);
+        }
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert!(
+            controller.camera.roll.abs() > 0.1,
+            "{}",
+            controller.camera.roll
+        );
+
+        // Turning to the front eases the roll away over the turn, ending level on the axis.
+        controller.turn_to(AxisView::Front);
+        assert!(controller.step_turn());
+        let partway = controller.camera.roll.abs();
+        assert!(partway > 0.0, "not all at once");
+        while controller.step_turn() {}
+        assert_eq!(controller.camera.roll, 0.0);
+        assert_eq!(controller.camera.axis_view(), Some(AxisView::Front));
     }
 
     #[test]

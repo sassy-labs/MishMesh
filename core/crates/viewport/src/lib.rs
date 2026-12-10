@@ -1222,6 +1222,16 @@ impl Viewport {
         std::mem::replace(&mut self.grid, visible) != visible
     }
 
+    /// Whether orbiting is arcball rather than turntable (ADR-0056).
+    pub fn arcball(&self) -> bool {
+        self.controller.arcball
+    }
+
+    /// Makes orbiting arcball (tumbling and rolling freely) or turntable (+Y up).
+    pub fn set_arcball(&mut self, arcball: bool) {
+        self.controller.arcball = arcball;
+    }
+
     pub fn lighting(&self) -> Lighting {
         self.lighting
     }
