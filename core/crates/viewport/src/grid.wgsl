@@ -1,6 +1,7 @@
 // The ground grid: a large quad on the y = 0 plane around the camera target, with lines drawn
-// analytically (anti-aliased with screen-space derivatives). Cells step by powers of ten with
-// the zoom, the finer level fading out as it gets dense; the X, Y and Z axes are drawn in red,
+// analytically (anti-aliased with screen-space derivatives). Cells come in powers of ten, each
+// level's strength following how large its cells are against the zoom, so zooming fades levels
+// in and out gradually; the X, Y and Z axes are drawn in red,
 // green and blue. It fades with distance and at grazing angles, where lines would only make
 // moiré. Orthographic views from the front or a side get it in the plane they face instead.
 
@@ -78,13 +79,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let distance = frame.orbit.w;
     // At a camera distance of 8, cells are 1 unit; ten times further, 10 units.
     let level = log2(max(distance, 1e-4) / 8.0) / log2(10.0);
-    let cell = pow(10.0, floor(level));
-    let blend = fract(level);
     let coords = plane_coords(in.world).xy;
-    let minor = lines(coords / cell, 1.0) * (1.0 - blend);
-    let major = lines(coords / (cell * 10.0), 1.3);
+    // Three levels, from the finest shown up: a level a step below the zoom's is gone, one at it
+    // is faint, and one a step or more above is strong and a little wider. Each level's lines
+    // are among the finer ones', so the strongest wins and nothing jumps as levels move up.
+    var alpha = 0.0;
+    for (var i = 0; i < 3; i++) {
+        let n = floor(level) + f32(i);
+        let above = n - level;
+        let strength = select(mix(0.18, 0.35, clamp(above, 0.0, 1.0)), 0.18 * (above + 1.0), above < 0.0);
+        let width = mix(1.0, 1.3, clamp(above, 0.0, 1.0));
+        alpha = max(alpha, lines(coords / pow(10.0, n), width) * strength);
+    }
     var color = vec3<f32>(0.42);
-    var alpha = max(minor * 0.18, major * 0.35);
 
     // The axes in the plane: along its first coordinate (X, or Z in the YZ plane) and its
     // second (Z on the ground, Y upright).

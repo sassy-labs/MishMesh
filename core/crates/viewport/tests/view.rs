@@ -395,3 +395,43 @@ fn orthographic_axis_views_draw_the_grid_face_on() {
     save("top-ortho.png", &top);
     assert_eq!(viewport.axis_view(), Some(AxisView::Top));
 }
+
+/// Zooming out across a change of grid level, frame after frame: no frame differs from the one
+/// before much more than its neighbours do, as it would if a level of lines switched strength.
+#[test]
+fn the_grid_fades_between_levels_as_the_view_zooms() {
+    let Some(gpu) = gpu() else { return };
+    let document = Document::new();
+    let mut viewport = gpu.create_offscreen_viewport(WIDTH, HEIGHT);
+    let mut camera = *viewport.camera();
+    // Levels change at a distance of 80 (8 · 10); from 10^0.9 to 10^1.1 of 8, in small steps.
+    let frames: Vec<Vec<u8>> = (0..=40)
+        .map(|step| {
+            camera.distance = 8.0 * 10f32.powf(0.9 + step as f32 * 0.005);
+            viewport.set_camera(camera);
+            viewport.render_offscreen(&document)
+        })
+        .collect();
+    let changes: Vec<f64> = frames
+        .windows(2)
+        .map(|pair| {
+            pair[0]
+                .iter()
+                .zip(&pair[1])
+                .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+                .sum::<f64>()
+                / pair[0].len() as f64
+        })
+        .collect();
+    save("grid-level-before.png", &frames[19]);
+    save("grid-level-after.png", &frames[21]);
+    // Lines move with every step of the zoom, so each change is compared with its neighbours'.
+    let largest = changes
+        .windows(3)
+        .map(|three| three[1] / ((three[0] + three[2]) * 0.5))
+        .fold(0.0, f64::max);
+    assert!(
+        largest < 1.05,
+        "a change {largest:.3} times its neighbours': {changes:.3?}"
+    );
+}

@@ -194,6 +194,8 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    selected row's indentation, arrow and item apart, leaving blocks and notches beside the
    arrows; the outliner now paints each row's background as one rounded strip.*
 5. **Grid levels that fade gradually** when zooming out, rather than switching.
+   *2026-12-10: done; each level's strength and width follow its cell size against the
+   zoom, so a level passing from strong to faint does it gradually.*
 6. **A plane collider shape.**
 7. **Origin to geometry**: move a node's origin to the centre of its mesh, keeping the mesh
    where it is, for rotating about its middle.
