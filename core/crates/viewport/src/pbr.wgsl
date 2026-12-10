@@ -172,24 +172,6 @@ fn sample_slot(t: texture_2d<f32>, slot: u32, uv0: vec2<f32>, uv1: vec2<f32>) ->
     }
 }
 
-// Khronos PBR Neutral tone mapping.
-fn neutral(input: vec3<f32>) -> vec3<f32> {
-    let start = 0.8 - 0.04;
-    let desaturation = 0.15;
-    var color = input;
-    let x = min(color.r, min(color.g, color.b));
-    color -= select(0.04, x - 6.25 * x * x, x < 0.08);
-    let peak = max(color.r, max(color.g, color.b));
-    if (peak < start) {
-        return color;
-    }
-    let d = 1.0 - start;
-    let new_peak = 1.0 - d * d / (peak + d - start);
-    color *= new_peak / peak;
-    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
-    return mix(color, vec3<f32>(new_peak), g);
-}
-
 // What a lit colour shows as: highlighted and tone-mapped, or as it is in the linear pass for
 // transmission.
 fn shown(color: vec3<f32>, rim: f32) -> vec3<f32> {

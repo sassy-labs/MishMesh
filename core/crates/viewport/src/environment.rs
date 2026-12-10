@@ -3,12 +3,17 @@
 //!
 //! The default environment is a procedural studio (no asset to ship); an equirectangular HDR
 //! image (`.hdr`, `.exr`) can replace it, feeding the same passes through the radiance cube.
+//! That cube, at the image's own resolution, is also what a viewport shows as its background.
 
 use bytemuck::cast_slice;
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The radiance cube's faces for the studio, which is smooth.
 const SOURCE_SIZE: u32 = 256;
+/// The largest radiance cube faces an image gets: a quarter of a 4096-texel-wide image, its
+/// sharpness as a background.
+const MAX_SOURCE_SIZE: u32 = 1024;
 const IRRADIANCE_SIZE: u32 = 32;
 const SPECULAR_SIZE: u32 = 128;
 /// The sheen lobe is wide, so its cube needs fewer texels.
@@ -20,6 +25,8 @@ const WORKGROUP: u32 = 8;
 
 /// The precomputed lighting the PBR shader samples.
 pub(crate) struct Environment {
+    /// The radiance itself, mipmapped, for drawing behind the scene.
+    pub background: wgpu::TextureView,
     /// Radiance prefiltered for increasing roughness down the mip chain.
     pub specular: wgpu::TextureView,
     /// Cosine-weighted average radiance (irradiance / π) per normal.
@@ -84,8 +91,15 @@ impl Environment {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let source_levels = crate::mipmap::level_count(SOURCE_SIZE, SOURCE_SIZE);
-        let source = cube(device, "environment source", SOURCE_SIZE, source_levels);
+        // An image's cube has about as many texels as the image (a quarter of its width per
+        // face), so it stays sharp as a background.
+        let source_size = picture.map_or(SOURCE_SIZE, |(width, _, _)| {
+            (width / 4)
+                .next_power_of_two()
+                .clamp(SOURCE_SIZE, MAX_SOURCE_SIZE)
+        });
+        let source_levels = crate::mipmap::level_count(source_size, source_size);
+        let source = cube(device, "environment source", source_size, source_levels);
         let irradiance = cube(device, "irradiance", IRRADIANCE_SIZE, 1);
         let specular = cube(device, "specular", SPECULAR_SIZE, SPECULAR_LEVELS);
         let sheen = cube(device, "sheen", SHEEN_SIZE, SPECULAR_LEVELS);
@@ -139,7 +153,7 @@ impl Environment {
                     0,
                     wgpu::BindingResource::TextureView(&level_view(&source, 0)),
                 )],
-                SOURCE_SIZE,
+                source_size,
                 6,
             ),
             Some((width, height, rgba)) => {
@@ -183,7 +197,7 @@ impl Environment {
                             wgpu::BindingResource::TextureView(&level_view(&source, 0)),
                         ),
                     ],
-                    SOURCE_SIZE,
+                    source_size,
                     6,
                 );
             }
@@ -202,7 +216,7 @@ impl Environment {
                         wgpu::BindingResource::TextureView(&level_view(&source, level)),
                     ),
                 ],
-                (SOURCE_SIZE >> level).max(1),
+                (source_size >> level).max(1),
                 6,
             );
         }
@@ -256,6 +270,7 @@ impl Environment {
         queue.submit([encoder.finish()]);
 
         Self {
+            background: source_cube.clone(),
             specular: cube_view(&specular),
             sheen: cube_view(&sheen),
             irradiance: cube_view(&irradiance),

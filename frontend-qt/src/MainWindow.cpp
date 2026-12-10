@@ -545,47 +545,22 @@ void MainWindow::buildMenus()
         addToggle(tr("Scene &Lights"), &ViewportWindow::sceneLights, &ViewportWindow::setSceneLights);
         addToggle(tr("&Environment Light"), &ViewportWindow::studioEnvironment,
                   &ViewportWindow::setStudioEnvironment);
-        // What the environment light is: the built-in studio, or an HDR image (viewing state,
+        // As Blender's World background in Material Preview: the environment behind the scene,
+        // per view. Dropping an HDR image on the window turns it on.
+        m_environmentBackground = addToggle(tr("Environment &Background"), &ViewportWindow::environmentBackground,
+                                            &ViewportWindow::setEnvironmentBackground);
+        // What the environment is: the built-in studio, or an HDR image (viewing state,
         // remembered between sessions rather than saved in the file).
         auto* environment = view->addMenu(tr("Environment &Image"));
-        auto* studio = environment->addAction(tr("Studio"));
-        studio->setCheckable(true);
-        auto* image = environment->addAction(QString());
-        image->setCheckable(true);
+        m_environmentStudio = environment->addAction(tr("Studio"));
+        m_environmentStudio->setCheckable(true);
+        m_environmentImage = environment->addAction(QString());
+        m_environmentImage->setCheckable(true);
         environment->addSeparator();
         auto* load = environment->addAction(tr("Load HDRI…"));
-        const auto showEnvironment = [studio, image] {
-            const QString path = QSettings().value(QStringLiteral("environmentImage")).toString();
-            studio->setChecked(path.isEmpty());
-            image->setVisible(!path.isEmpty());
-            image->setChecked(!path.isEmpty());
-            image->setText(QFileInfo(path).fileName());
-        };
-        const auto useEnvironment = [this, showEnvironment](const QString& path) {
-            QByteArray bytes;
-            if (!path.isEmpty()) {
-                QFile file(path);
-                if (!file.open(QIODevice::ReadOnly)) {
-                    QMessageBox::warning(this, tr("MishMesh"), tr("Couldn't open %1.").arg(path));
-                    return;
-                }
-                bytes = file.readAll();
-            }
-            try {
-                m_gpu->set_environment(rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t*>(bytes.constData()),
-                                                                  size_t(bytes.size())));
-            } catch (const rust::Error& error) {
-                QMessageBox::warning(this, tr("MishMesh"), tr("Couldn't use %1: %2").arg(QFileInfo(path).fileName(), error.what()));
-                return;
-            }
-            QSettings().setValue(QStringLiteral("environmentImage"), path);
-            showEnvironment();
-            for (int i = 0; i < 4; ++i)
-                m_viewports->viewport(i)->requestUpdate();
-        };
-        connect(studio, &QAction::triggered, this, [useEnvironment] { useEnvironment(QString()); });
-        connect(image, &QAction::triggered, this, [showEnvironment] { showEnvironment(); });
-        connect(load, &QAction::triggered, this, [this, useEnvironment] {
+        connect(m_environmentStudio, &QAction::triggered, this, [this] { useEnvironment(QString()); });
+        connect(m_environmentImage, &QAction::triggered, this, &MainWindow::showEnvironment);
+        connect(load, &QAction::triggered, this, [this] {
             const QString path = QFileDialog::getOpenFileName(this, tr("Load HDRI"), QString(),
                                                               tr("HDR Images (*.hdr *.exr)"));
             if (!path.isEmpty())
@@ -1846,13 +1821,15 @@ bool MainWindow::maybeSave()
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event)
 {
-    if (!objectdrag::gltfFile(event->mimeData()).isEmpty())
+    if (!objectdrag::gltfFile(event->mimeData()).isEmpty() || !objectdrag::hdrFile(event->mimeData()).isEmpty())
         event->acceptProposedAction();
 }
 
 void MainWindow::dropEvent(QDropEvent* event)
 {
-    const QString path = objectdrag::gltfFile(event->mimeData());
+    QString path = objectdrag::gltfFile(event->mimeData());
+    if (path.isEmpty())
+        path = objectdrag::hdrFile(event->mimeData());
     if (path.isEmpty())
         return;
     event->acceptProposedAction();
@@ -1861,11 +1838,51 @@ void MainWindow::dropEvent(QDropEvent* event)
 
 void MainWindow::openDropped(const QString& path)
 {
-    // After the drop returns: asking to save mustn't run inside the platform's drag.
+    // After the drop returns: asking to save, or a warning, mustn't run inside the platform's
+    // drag.
     QTimer::singleShot(0, this, [this, path] {
-        if (maybeSave())
+        const QString suffix = QFileInfo(path).suffix().toLower();
+        if (suffix == u"hdr" || suffix == u"exr") {
+            if (useEnvironment(path))
+                m_environmentBackground->setChecked(true);
+        } else if (maybeSave()) {
             openFile(path);
+        }
     });
+}
+
+bool MainWindow::useEnvironment(const QString& path)
+{
+    QByteArray bytes;
+    if (!path.isEmpty()) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(this, tr("MishMesh"), tr("Couldn't open %1.").arg(path));
+            return false;
+        }
+        bytes = file.readAll();
+    }
+    try {
+        m_gpu->set_environment(rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t*>(bytes.constData()),
+                                                          size_t(bytes.size())));
+    } catch (const rust::Error& error) {
+        QMessageBox::warning(this, tr("MishMesh"), tr("Couldn't use %1: %2").arg(QFileInfo(path).fileName(), error.what()));
+        return false;
+    }
+    QSettings().setValue(QStringLiteral("environmentImage"), path);
+    showEnvironment();
+    for (int i = 0; i < 4; ++i)
+        m_viewports->viewport(i)->requestUpdate();
+    return true;
+}
+
+void MainWindow::showEnvironment()
+{
+    const QString path = QSettings().value(QStringLiteral("environmentImage")).toString();
+    m_environmentStudio->setChecked(path.isEmpty());
+    m_environmentImage->setVisible(!path.isEmpty());
+    m_environmentImage->setChecked(!path.isEmpty());
+    m_environmentImage->setText(QFileInfo(path).fileName());
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)

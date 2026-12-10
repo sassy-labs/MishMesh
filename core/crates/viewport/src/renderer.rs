@@ -104,6 +104,27 @@ struct FrameUniform {
     /// The grid's plane: 0 the ground, 1 the XY plane (seen from the front or back), 2 the YZ
     /// plane (from a side), so orthographic views along an axis see a grid face on.
     grid: [f32; 4],
+    /// The world direction through a pixel, for the background: forward + x · right + y · up,
+    /// for x and y in normalized device coordinates.
+    sky_right: [f32; 4],
+    sky_up: [f32; 4],
+    sky_forward: [f32; 4],
+}
+
+/// The background's ray basis for `camera` (see `FrameUniform::sky_right`): the eye's right, up
+/// and forward, scaled by the field of view. Orthographic views use it too, so they show the
+/// environment as a perspective view looking the same way would.
+fn sky_basis(camera: &OrbitCamera, aspect: f32) -> [[f32; 4]; 3] {
+    let view = camera.view();
+    let half = (camera.fov_y * 0.5).tan();
+    let right = view.row(0).truncate() * half * aspect.max(1e-3);
+    let up = view.row(1).truncate() * half;
+    let forward = -view.row(2).truncate();
+    [
+        right.extend(0.0).to_array(),
+        up.extend(0.0).to_array(),
+        forward.extend(0.0).to_array(),
+    ]
 }
 
 #[repr(C)]
@@ -287,6 +308,8 @@ pub struct Lighting {
     pub scene_lights: bool,
     /// The studio environment's image-based light.
     pub studio: bool,
+    /// The environment drawn behind the scene instead of the plain background colour.
+    pub background: bool,
 }
 
 impl Default for Lighting {
@@ -294,6 +317,7 @@ impl Default for Lighting {
         Self {
             scene_lights: true,
             studio: true,
+            background: false,
         }
     }
 }
@@ -405,6 +429,10 @@ pub(crate) struct Resources {
     ),
     /// Counts environment changes, so renderers rebuild their frame bind groups.
     environment_generation: u64,
+    /// The environment's radiance cube for the background, and the layout binding it with the
+    /// environment's sampler.
+    background: wgpu::TextureView,
+    background_layout: wgpu::BindGroupLayout,
     pipelines: HashMap<(wgpu::TextureFormat, Topology, bool, bool, Shape), wgpu::RenderPipeline>,
     /// Wire pipelines, by format, whether they're seen through, and shader variant.
     wire_pipelines: HashMap<(wgpu::TextureFormat, bool, Shape), wgpu::RenderPipeline>,
@@ -434,6 +462,12 @@ pub(crate) struct Renderer {
     /// frame.
     screen_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
+    /// The environment behind the scene, into the view's target and into the transmission
+    /// texture.
+    background_pipeline: wgpu::RenderPipeline,
+    transmission_background_pipeline: wgpu::RenderPipeline,
+    /// The environment's radiance cube and sampler, made again when the environment changes.
+    background_bind_group: Option<wgpu::BindGroup>,
     frame_buffer: wgpu::Buffer,
     /// The same with linear output, for rendering the opaque scene for transmission.
     linear_frame_buffer: wgpu::Buffer,
@@ -522,6 +556,18 @@ impl Resources {
             },
             count: None,
         };
+        let background_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("background"),
+            entries: &[
+                environment_texture(0, wgpu::TextureViewDimension::Cube),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
         // Per draw: its uniforms, and the frame's joint matrices and morph weights.
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("draw"),
@@ -574,6 +620,8 @@ impl Resources {
                 environment.sampler.clone(),
             ),
             environment_generation: 0,
+            background: environment.background.clone(),
+            background_layout,
             pipelines: HashMap::new(),
             wire_pipelines: HashMap::new(),
             meshes: HashMap::new(),
@@ -1313,6 +1361,7 @@ impl Resources {
             environment.sheen.clone(),
             environment.sampler.clone(),
         );
+        self.background = environment.background.clone();
         self.environment_generation += 1;
     }
 }
@@ -1364,6 +1413,9 @@ impl Renderer {
         let screen_pipeline =
             Self::overlay_pipeline(&device, &shared.frame_layout, format, "vs_screen");
         let grid_pipeline = Self::grid_pipeline(&device, &shared.frame_layout, format);
+        let background_pipeline = Self::background_pipeline(&device, &shared, format, SAMPLES);
+        let transmission_background_pipeline =
+            Self::background_pipeline(&device, &shared, TRANSMISSION_FORMAT, 1);
         drop(shared);
         Self {
             resources,
@@ -1373,6 +1425,9 @@ impl Renderer {
             overlay_pipeline,
             screen_pipeline,
             grid_pipeline,
+            background_pipeline,
+            transmission_background_pipeline,
+            background_bind_group: None,
             frame_buffer,
             linear_frame_buffer,
             light_buffer,
@@ -1390,6 +1445,61 @@ impl Renderer {
             edit: None,
             splats,
         }
+    }
+
+    /// The environment behind the scene: drawn first, over the whole view, without touching
+    /// depth.
+    fn background_pipeline(
+        device: &wgpu::Device,
+        shared: &Resources,
+        format: wgpu::TextureFormat,
+        samples: u32,
+    ) -> wgpu::RenderPipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("background"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("brdf.wgsl"), include_str!("background.wgsl")).into(),
+            ),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("background"),
+            bind_group_layouts: &[Some(&shared.frame_layout), Some(&shared.background_layout)],
+            ..Default::default()
+        });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("background"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     /// The ground grid: depth-tested against the scene but never writing depth, so meshes hide it
@@ -1745,7 +1855,28 @@ impl Renderer {
         if self.environment_generation != res.environment_generation {
             self.environment_generation = res.environment_generation;
             self.frame_bind_group = None;
+            self.background_bind_group = None;
         }
+        let background_bind_group = lighting.background.then(|| {
+            self.background_bind_group
+                .get_or_insert_with(|| {
+                    self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("background"),
+                        layout: &res.background_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&res.background),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&res.environment.4),
+                            },
+                        ],
+                    })
+                })
+                .clone()
+        });
         let targets = self.targets.as_ref().expect("ensured above");
         let (frame_bind_group, linear_bind_group) = self
             .frame_bind_group
@@ -1769,6 +1900,7 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.light_buffer, 0, bytemuck::cast_slice(&lights));
         }
+        let sky = sky_basis(camera, size.0 as f32 / size.1 as f32);
         for (buffer, linear) in [(&self.frame_buffer, 0.0), (&self.linear_frame_buffer, 1.0)] {
             self.queue.write_buffer(
                 buffer,
@@ -1784,6 +1916,9 @@ impl Renderer {
                     ],
                     target: camera.target.extend(camera.distance).to_array(),
                     grid: [grid_plane(camera), 0.0, 0.0, 0.0],
+                    sky_right: sky[0],
+                    sky_up: sky[1],
+                    sky_forward: sky[2],
                 }),
             );
         }
@@ -1941,6 +2076,13 @@ impl Renderer {
                     ..Default::default()
                 });
                 pass.set_bind_group(0, &linear_bind_group, &[]);
+                if let Some(background) = &background_bind_group {
+                    self.draw_background(
+                        &mut pass,
+                        &self.transmission_background_pipeline,
+                        background,
+                    );
+                }
                 self.draw_calls(&mut pass, res, &calls, 0..opaque, TRANSMISSION_FORMAT);
             }
             self.queue.submit([encoder.finish()]);
@@ -1975,6 +2117,9 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_bind_group(0, &frame_bind_group, &[]);
+            if let Some(background) = &background_bind_group {
+                self.draw_background(&mut pass, &self.background_pipeline, background);
+            }
             let solid = opaque + refracting;
             if display.wireframe_only {
                 // Only lines and points keep their own look; surfaces are their wires.
@@ -2073,6 +2218,17 @@ impl Renderer {
     }
 
     /// After the opaque meshes and before the blended ones.
+    fn draw_background(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        background: &wgpu::BindGroup,
+    ) {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, background, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     fn draw_grid(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.grid_pipeline);
         pass.draw(0..6, 0..1);
@@ -2848,6 +3004,7 @@ mod tests {
                     lighting: Lighting {
                         scene_lights,
                         studio: false,
+                        background: false,
                     },
                     ..Overlays::default()
                 },
@@ -3002,6 +3159,7 @@ mod tests {
                     lighting: Lighting {
                         scene_lights: true,
                         studio: false,
+                        background: false,
                     },
                     ..Overlays::default()
                 },
@@ -3107,6 +3265,7 @@ mod tests {
                     lighting: Lighting {
                         scene_lights: !studio,
                         studio,
+                        background: false,
                     },
                     ..Overlays::default()
                 },
@@ -3185,6 +3344,7 @@ mod tests {
                     lighting: Lighting {
                         scene_lights: false,
                         studio: false,
+                        background: false,
                     },
                     ..Overlays::default()
                 },
@@ -3308,6 +3468,7 @@ mod tests {
                 lighting: Lighting {
                     scene_lights: !studio,
                     studio,
+                    background: false,
                 },
                 ..Overlays::default()
             },

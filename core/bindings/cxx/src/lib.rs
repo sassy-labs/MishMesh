@@ -557,6 +557,11 @@ mod ffi {
         fn studio_environment(self: &Viewport) -> bool;
         /// Turns the studio environment on or off; returns whether that changed.
         fn set_studio_environment(self: &mut Viewport, on: bool) -> bool;
+        /// Whether the environment shows behind the scene.
+        fn environment_background(self: &Viewport) -> bool;
+        /// Shows the environment behind the scene, or the plain background; returns whether
+        /// that changed.
+        fn set_environment_background(self: &mut Viewport, on: bool) -> bool;
 
         /// Whether edges show over the surfaces (the wireframe overlay).
         fn wireframe(self: &Viewport) -> bool;
@@ -1149,6 +1154,18 @@ impl Viewport {
         let lighting = self.0.lighting();
         self.0.set_lighting(mishmesh_viewport::Lighting {
             studio: on,
+            ..lighting
+        })
+    }
+
+    fn environment_background(&self) -> bool {
+        self.0.lighting().background
+    }
+
+    fn set_environment_background(&mut self, on: bool) -> bool {
+        let lighting = self.0.lighting();
+        self.0.set_lighting(mishmesh_viewport::Lighting {
+            background: on,
             ..lighting
         })
     }

@@ -58,6 +58,9 @@ public:
     void setUvChecker(bool on);
     bool studioEnvironment() const { return m_studioEnvironment; }
     void setStudioEnvironment(bool on);
+    // The environment drawn behind the scene instead of the plain background.
+    bool environmentBackground() const { return m_environmentBackground; }
+    void setEnvironmentBackground(bool on);
 
     // Makes this view's orbit target where commands add new objects.
     void placeAtTarget();
@@ -131,7 +134,8 @@ signals:
     void cornerButtonClicked();
     // Fly mode started or ended.
     void flyingChanged(bool flying);
-    // A .glb or .gltf file was dropped on the view from Finder: the window should open it.
+    // A .glb or .gltf file was dropped on the view from Finder, which the window should open,
+    // or an .hdr or .exr one, which should become the environment.
     void fileDropped(const QString& path);
 
 protected:
@@ -172,6 +176,7 @@ private:
     bool m_wireframeOnly = false;
     bool m_uvChecker = false;
     bool m_studioEnvironment = true;
+    bool m_environmentBackground = false;
     bool m_orthographic = false;
     QString m_axisView;
     quint64 m_lookingThrough = 0;

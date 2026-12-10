@@ -1,5 +1,5 @@
-// What the PBR shader and the environment passes share: the sheen lobe of KHR_materials_sheen.
-// Prepended to both sources (WGSL has no includes).
+// What the PBR shader, the environment passes and the background share: the sheen lobe of
+// KHR_materials_sheen, and tone mapping. Prepended to their sources (WGSL has no includes).
 
 const PI: f32 = 3.14159265;
 
@@ -36,4 +36,22 @@ fn sheen_visibility(n_dot_l: f32, n_dot_v: f32, r: f32) -> f32 {
     let alpha = r * r;
     let denominator = (1.0 + sheen_lambda(n_dot_v, alpha) + sheen_lambda(n_dot_l, alpha)) * 4.0 * n_dot_v * n_dot_l;
     return clamp(1.0 / denominator, 0.0, 1.0);
+}
+
+// Khronos PBR Neutral tone mapping.
+fn neutral(input: vec3<f32>) -> vec3<f32> {
+    let start = 0.8 - 0.04;
+    let desaturation = 0.15;
+    var color = input;
+    let x = min(color.r, min(color.g, color.b));
+    color -= select(0.04, x - 6.25 * x * x, x < 0.08);
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak < start) {
+        return color;
+    }
+    let d = 1.0 - start;
+    let new_peak = 1.0 - d * d / (peak + d - start);
+    color *= new_peak / peak;
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return mix(color, vec3<f32>(new_peak), g);
 }

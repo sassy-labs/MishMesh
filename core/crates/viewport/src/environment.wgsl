@@ -203,7 +203,9 @@ fn prefilter(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     if (roughness == 0.0) {
-        let mirror = textureSampleLevel(prefilter_in, prefilter_sampler, n, 0.0).rgb;
+        // The source mip as large as this cube, so a larger source (an image's) doesn't alias.
+        let level = log2(f32(textureDimensions(prefilter_in).x) / f32(size.x));
+        let mirror = textureSampleLevel(prefilter_in, prefilter_sampler, n, max(level, 0.0)).rgb;
         textureStore(prefilter_out, vec2<i32>(id.xy), i32(id.z), vec4<f32>(mirror, 1.0));
         return;
     }

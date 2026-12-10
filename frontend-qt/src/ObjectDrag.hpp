@@ -116,6 +116,20 @@ inline QString gltfFile(const QMimeData* data)
     return {};
 }
 
+// The HDR image (.hdr or .exr) among files dragged in from Finder, if any: dropped anywhere on a
+// window, it becomes the environment, shown behind the scene.
+inline QString hdrFile(const QMimeData* data)
+{
+    if (!data || !data->hasUrls())
+        return {};
+    for (const QUrl& url : data->urls()) {
+        const QString suffix = QFileInfo(url.toLocalFile()).suffix().toLower();
+        if (url.isLocalFile() && (suffix == u"hdr" || suffix == u"exr"))
+            return url.toLocalFile();
+    }
+    return {};
+}
+
 // Image files dragged in from Finder: the PNG and JPEG ones (the formats core glTF holds).
 inline QStringList imageFiles(const QMimeData* data)
 {

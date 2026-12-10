@@ -257,6 +257,13 @@ void ViewportWindow::setStudioEnvironment(bool on)
         scheduleRender();
 }
 
+void ViewportWindow::setEnvironmentBackground(bool on)
+{
+    m_environmentBackground = on;
+    if (m_viewport && (*m_viewport)->set_environment_background(on))
+        scheduleRender();
+}
+
 void ViewportWindow::placeAtTarget()
 {
     if (m_viewport) {
@@ -679,8 +686,9 @@ bool ViewportWindow::event(QEvent* event)
     case QEvent::DragEnter:
     case QEvent::DragMove: {
         auto* drag = static_cast<QDropEvent*>(event);
-        // A glTF file from Finder opens, wherever it's dropped.
-        if (!objectdrag::gltfFile(drag->mimeData()).isEmpty()) {
+        // A glTF file from Finder opens, and an HDR image becomes the environment, wherever
+        // they're dropped.
+        if (!objectdrag::gltfFile(drag->mimeData()).isEmpty() || !objectdrag::hdrFile(drag->mimeData()).isEmpty()) {
             if (m_viewport && (*m_viewport)->set_drop_target(0))
                 scheduleRender();
             drag->acceptProposedAction();
@@ -721,6 +729,13 @@ bool ViewportWindow::event(QEvent* event)
             scheduleRender();
         if (const QString file = objectdrag::gltfFile(drop->mimeData()); !file.isEmpty()) {
             drop->acceptProposedAction();
+            emit fileDropped(file);
+            return true;
+        }
+        if (const QString file = objectdrag::hdrFile(drop->mimeData()); !file.isEmpty()) {
+            drop->acceptProposedAction();
+            // The background turns on in this view.
+            emit activated();
             emit fileDropped(file);
             return true;
         }
@@ -802,6 +817,7 @@ void ViewportWindow::ensureViewport()
         (*m_viewport)->set_wireframe_only(m_wireframeOnly);
         (*m_viewport)->set_uv_checker(m_uvChecker);
         (*m_viewport)->set_studio_environment(m_studioEnvironment);
+        (*m_viewport)->set_environment_background(m_environmentBackground);
         (*m_viewport)->set_ui_scale(float(devicePixelRatio()));
         (*m_viewport)->set_view_label(mishmesh::utf8(m_label));
         (*m_viewport)->set_highlight(m_highlight.isValid() ? int(m_highlight.rgb() & 0xffffff) : -1);

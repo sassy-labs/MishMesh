@@ -283,6 +283,42 @@ fn an_hdr_image_lights_the_scene_instead_of_the_studio() {
 }
 
 #[test]
+fn the_environment_shows_behind_the_scene_when_asked() {
+    let Some(gpu) = gpu() else { return };
+    let document = Document::new();
+    let mut viewport = gpu.create_offscreen_viewport(WIDTH, HEIGHT);
+    viewport.set_grid_visible(false);
+    // Looking level, so the sky fills the top of the view and the ground the bottom.
+    viewport.view_from(AxisView::Front, false);
+    // A red sky over a blue ground, as a Radiance .hdr.
+    let sky = image::Rgb32FImage::from_fn(64, 32, |_, y| {
+        if y < 16 {
+            image::Rgb([0.5, 0.0, 0.0])
+        } else {
+            image::Rgb([0.0, 0.0, 0.5])
+        }
+    });
+    let mut hdr = Vec::new();
+    image::DynamicImage::ImageRgb32F(sky)
+        .write_to(&mut std::io::Cursor::new(&mut hdr), image::ImageFormat::Hdr)
+        .unwrap();
+    gpu.set_environment(Some(&hdr)).unwrap();
+    let plain = viewport.render_offscreen(&document);
+    assert_eq!(pixel(&plain, WIDTH / 2, 20), BACKGROUND, "off by default");
+    assert!(viewport.set_lighting(mishmesh_viewport::Lighting {
+        background: true,
+        ..viewport.lighting()
+    }));
+    let shown = viewport.render_offscreen(&document);
+    save("environment-background.png", &shown);
+    let [r, _, b, _] = pixel(&shown, WIDTH / 2, 20);
+    assert!(r > 100 && b < 20, "red sky above: {r}, {b}");
+    let [r, _, b, _] = pixel(&shown, WIDTH / 2, HEIGHT - 20);
+    assert!(b > 100 && r < 20, "blue ground below: {r}, {b}");
+    gpu.set_environment(None).unwrap();
+}
+
+#[test]
 fn the_uv_editor_shows_the_meshs_uvs_and_moves_islands() {
     let Some(gpu) = gpu() else { return };
     let mut document = duck();

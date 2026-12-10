@@ -56,8 +56,14 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    // Opens a dropped .glb or .gltf once the drop has returned, after offering to save changes.
+    // Once a drop has returned: opens a dropped .glb or .gltf, after offering to save changes,
+    // or makes a dropped .hdr or .exr the environment, shown behind the active view.
     void openDropped(const QString& path);
+    // Lights every view with the HDR image at `path`, or the studio for an empty path, and
+    // remembers it for next time; returns whether that worked (a warning says why not).
+    bool useEnvironment(const QString& path);
+    // Checks the View → Environment Image entry in use.
+    void showEnvironment();
     // Centres the toolbar's status panel on the window, between its neighbours.
     void placeStatusPanel();
     class PropertiesPanel* m_properties = nullptr;
@@ -107,6 +113,10 @@ private:
     ViewportArea* m_viewports = nullptr;
     AdjustPanel* m_adjust = nullptr;
     QAction* m_undo = nullptr;
+    // View → Environment Image's entries, and View → Environment Background.
+    QAction* m_environmentStudio = nullptr;
+    QAction* m_environmentImage = nullptr;
+    QAction* m_environmentBackground = nullptr;
     QAction* m_redo = nullptr;
     // Edit → Cut, Copy and Paste (ADR-0042): the selected nodes, or the asset browser's asset.
     QAction* m_cut = nullptr;
