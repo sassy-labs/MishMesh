@@ -816,6 +816,10 @@ void MainWindow::buildPanels()
     m_properties = new PropertiesPanel(*m_controller, m_previews, this);
     auto* rightDock = addPanel(QStringLiteral("Properties"), tr("Properties"), m_properties, Qt::RightDockWidgetArea);
     connect(outliner, &OutlinerPanel::componentChosen, m_properties, &PropertiesPanel::inspectAsset);
+    // No narrower than their rows fit: three number fields side by side beside a label in the
+    // properties, a name beside its icon in the outliner.
+    leftDock->setMinimumWidth(180);
+    rightDock->setMinimumWidth(300);
     resizeDocks({leftDock, rightDock}, {260, 340}, Qt::Horizontal);
 
     // Bottom: the timeline, the assets or the Python console, chosen from a menu, and a button
