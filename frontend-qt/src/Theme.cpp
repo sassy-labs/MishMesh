@@ -1,5 +1,9 @@
 #include "Theme.hpp"
 
+#ifdef Q_OS_MACOS
+#include "MacWindow.hpp"
+#endif
+
 #include <QApplication>
 #include <QAbstractItemView>
 #include <QComboBox>
@@ -375,12 +379,21 @@ void apply(QApplication& app)
         QGuiApplication::styleHints()->setColorScheme(appearance == u"dark" ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
     const auto update = [&app, accent] {
         const bool dark = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+#ifdef Q_OS_MACOS
+        // The accent as it is now: it can change while the app runs.
+        const QColor current = macwindow::systemAccent();
+        const Colors c = colors(dark, current.isValid() ? current : accent);
+#else
         const Colors c = colors(dark, accent);
+#endif
         app.setPalette(palette(c));
         app.setStyleSheet(styleSheet(c, dark));
     };
     update();
     QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &app, update);
+#ifdef Q_OS_MACOS
+    macwindow::onSystemColorsChanged(&app, update);
+#endif
     app.installEventFilter(new Polisher(&app));
 }
 

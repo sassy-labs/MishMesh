@@ -1,9 +1,9 @@
 //! Colliders and triggers drawn in the viewport (ADR-0029): selected nodes' implicit shapes as
 //! wireframes in the world, at the node's transform (a box's edges, a sphere's three great
 //! circles, a capsule's or cylinder's end circles and sides). Colliders draw green, triggers
-//! dashed-looking light blue. A mesh geometry is drawn as its edges when its node is hidden (a
-//! fitted convex hull), otherwise the mesh shows itself. A selected node's children's colliders
-//! draw too, so a fitted collider shows with its mesh.
+//! dashed-looking light blue. A mesh geometry other than the node's own mesh (a fitted convex
+//! hull, ADR-0061) is drawn as its edges in the node's space; the node's own mesh shows itself. A
+//! selected node's children's colliders draw too, so a fitted collider shows with its mesh.
 
 use glam::{Mat4, Vec3};
 use mishmesh_document::{Collider, Mesh, Node, Shape, ShapeKind, Trigger};

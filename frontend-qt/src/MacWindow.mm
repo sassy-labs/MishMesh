@@ -1,5 +1,9 @@
 #include "MacWindow.hpp"
 
+#include <QColor>
+#include <QMetaObject>
+#include <QObject>
+#include <QPointer>
 #include <QWidget>
 #include <QWindow>
 
@@ -109,6 +113,26 @@ void titleBarDoubleClicked(QWidget* window)
         [ns performMiniaturize:nil];
     else if (![action isEqualToString:@"None"])
         [ns performZoom:nil];
+}
+
+QColor systemAccent()
+{
+    NSColor* accent = [NSColor.controlAccentColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    if (!accent)
+        return {};
+    return QColor::fromRgbF(float(accent.redComponent), float(accent.greenComponent), float(accent.blueComponent));
+}
+
+void onSystemColorsChanged(QObject* context, std::function<void()> changed)
+{
+    QPointer<QObject> guard(context);
+    [NSNotificationCenter.defaultCenter addObserverForName:NSSystemColorsDidChangeNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification*) {
+                                                    if (guard)
+                                                        QMetaObject::invokeMethod(guard, changed, Qt::QueuedConnection);
+                                                }];
 }
 
 } // namespace macwindow

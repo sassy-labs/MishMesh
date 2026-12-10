@@ -1,5 +1,9 @@
 #pragma once
 
+#include <functional>
+
+class QColor;
+class QObject;
 class QWidget;
 
 // macOS window chrome for the main window: the toolbar shares the title bar's row, like Finder's
@@ -30,5 +34,11 @@ void panelChrome(QWidget* window);
 
 // What double-clicking a title bar does in System Settings (zoom, minimize or nothing).
 void titleBarDoubleClicked(QWidget* window);
+
+// The accent colour chosen in System Settings, and a call for each time it changes there (as
+// long as the context lives). Qt reads the accent only into the platform's palette, which the
+// theme replaces.
+QColor systemAccent();
+void onSystemColorsChanged(QObject* context, std::function<void()> changed);
 
 } // namespace macwindow
