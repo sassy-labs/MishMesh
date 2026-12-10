@@ -4,7 +4,10 @@
 //! - `image.convert`: `{"image": id, "format": "png" | "jpeg" | "webp", "quality": 1..=100?}`
 //!   re-encodes the image in place (JPEG at `quality`, 90 by default; PNG and WebP losslessly).
 //!   Textures follow the format: a WebP image is a texture's `EXT_texture_webp` source, a PNG or
-//!   JPEG one its core source, so textures that showed the image keep showing it.
+//!   JPEG one its core source, so textures that showed the image keep showing it. With
+//!   `"images": [id, …]` instead of `image`, or neither (every image), it converts several as one
+//!   undo step, passing over images already in the format, images it can't decode (KTX2), and
+//!   for JPEG, images with transparency, which JPEG would lose.
 //! - `image.resize`: `{"image": id, "width": px, "height": px, "filter": "lanczos" | "linear" |
 //!   "nearest"?}` scales the image to that size (Lanczos by default), keeping its format.
 //!
@@ -149,6 +152,11 @@ pub fn encode(
     Ok(out)
 }
 
+/// Whether any pixel is less than opaque.
+fn transparent(pixels: &image::DynamicImage) -> bool {
+    pixels.color().has_alpha() && pixels.to_rgba8().pixels().any(|p| p.0[3] < 255)
+}
+
 fn decode(tx: &Transaction<'_>, image: Handle<Image>) -> Result<image::DynamicImage, CommandError> {
     let data = tx.get(Image::DATA, image)?;
     image::load_from_memory(data)
@@ -244,7 +252,6 @@ impl Command for Convert {
         _context: &Context,
         args: &Value,
     ) -> Result<(), CommandError> {
-        let image = image_arg(tx, args)?;
         let format = args
             .get("format")
             .and_then(Value::as_str)
@@ -256,12 +263,44 @@ impl Command for Convert {
             .get("quality")
             .and_then(Value::as_u64)
             .map_or(90, |q| q.clamp(1, 100) as u8);
-        if format_of(tx, image) != Some(format) || format == Format::Jpeg {
-            let pixels = decode(tx, image)?;
-            let data = encode(&pixels, format, quality)?;
-            store(tx, image, data, format)?;
+        if args.get("image").is_some() {
+            let image = image_arg(tx, args)?;
+            if format_of(tx, image) != Some(format) || format == Format::Jpeg {
+                let pixels = decode(tx, image)?;
+                let data = encode(&pixels, format, quality)?;
+                store(tx, image, data, format)?;
+            }
+            retarget_textures(tx, image, format);
+            return Ok(());
         }
-        retarget_textures(tx, image, format);
+        // Several, or every image.
+        let images: Vec<Handle<Image>> = match args.get("images").and_then(Value::as_array) {
+            Some(ids) => ids
+                .iter()
+                .map(|id| handle_arg(&json!({ "image": id }), "image"))
+                .collect::<Result<_, _>>()?,
+            None => tx.rows::<Image>().collect(),
+        };
+        for image in images {
+            if !tx.contains(image) {
+                continue;
+            }
+            match format_of(tx, image) {
+                None => continue,
+                Some(had) if had == format => {}
+                Some(_) => {
+                    let Ok(pixels) = decode(tx, image) else {
+                        continue;
+                    };
+                    if format == Format::Jpeg && transparent(&pixels) {
+                        continue;
+                    }
+                    let data = encode(&pixels, format, quality)?;
+                    store(tx, image, data, format)?;
+                }
+            }
+            retarget_textures(tx, image, format);
+        }
         Ok(())
     }
 }
@@ -372,6 +411,58 @@ mod tests {
         let info = info(read, "Texture", crate::pack(texture));
         assert_eq!(info["width"], 8);
         assert_eq!(info["format"], "image/jpeg");
+    }
+
+    #[test]
+    fn converting_every_image_passes_over_what_it_cant_or_shouldnt() {
+        let mut document = Document::new();
+        let (opaque, texture) = add_image(&mut document);
+        // A transparent one, and one that isn't an image it can decode.
+        let see_through =
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(4, 4, |x, _| {
+                image::Rgba([200, 100, 50, (x * 60) as u8])
+            }));
+        let (transparent, other) = document.with_transaction("Add", |tx| {
+            let transparent = tx.insert_row(Image {
+                mime_type: Some("image/png".into()),
+                data: Arc::new(encode(&see_through, Format::Png, 90).unwrap()),
+                ..Default::default()
+            });
+            let other = tx.insert_row(Image {
+                mime_type: Some("image/ktx2".into()),
+                data: Arc::new(vec![0xAB; 16]),
+                ..Default::default()
+            });
+            (transparent, other)
+        });
+        document
+            .run("image.convert", &json!({"format": "jpeg"}))
+            .unwrap();
+        let read = document.store();
+        assert_eq!(format_of(read, opaque), Some(Format::Jpeg));
+        assert_eq!(format_of(read, transparent), Some(Format::Png));
+        assert_eq!(
+            *read.get(Image::DATA, other).unwrap(),
+            Arc::new(vec![0xAB; 16])
+        );
+        assert_eq!(document.undo_label(), Some("Convert Image"));
+
+        // WebP takes transparency; a list names which.
+        document
+            .run(
+                "image.convert",
+                &json!({"images": [crate::pack(opaque), crate::pack(transparent)], "format": "webp"}),
+            )
+            .unwrap();
+        let read = document.store();
+        assert_eq!(format_of(read, opaque), Some(Format::Webp));
+        assert_eq!(format_of(read, transparent), Some(Format::Webp));
+        assert_eq!(
+            image_of(read, "Texture", crate::pack(texture)),
+            Some(opaque)
+        );
+        let back = image::load_from_memory(read.get(Image::DATA, transparent).unwrap()).unwrap();
+        assert_eq!(back.to_rgba8(), see_through.to_rgba8());
     }
 
     #[test]

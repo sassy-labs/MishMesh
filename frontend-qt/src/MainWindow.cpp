@@ -259,6 +259,27 @@ void MainWindow::buildMenus()
     // Blender has no default key for exporting; Cmd+Shift+E (Ctrl+Shift+E) is the usual one.
     file->addAction(tr("&Export…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), this,
                     &MainWindow::exportCopy);
+    // Every image at once; one image, or the selected ones, from the content browser.
+    {
+        auto* convert = file->addMenu(tr("Convert &Images To"));
+        const std::pair<QString, QString> formats[] = {
+            {QStringLiteral("png"), tr("PNG (lossless)")},
+            {QStringLiteral("jpeg"), tr("JPEG (images without transparency)")},
+            {QStringLiteral("webp"), tr("WebP (lossless, EXT_texture_webp)")},
+        };
+        for (const auto& [format, label] : formats)
+            convert->addAction(label, this, [this, format] {
+                m_controller->run(QStringLiteral("image.convert"), {{QStringLiteral("format"), format}});
+            });
+        connect(convert, &QMenu::aboutToShow, this, [this, convert] {
+            const bool any = !QJsonDocument::fromJson(
+                                   mishmesh::toQString(m_controller->document().rows("Image")).toUtf8())
+                                   .array()
+                                   .isEmpty();
+            for (QAction* action : convert->actions())
+                action->setEnabled(any);
+        });
+    }
     // Commands fill it (Remove Unused Objects), as in Blender's File → Clean Up.
     m_menus[QStringLiteral("File/Clean Up")] = file->addMenu(tr("Clean &Up"));
     file->addSeparator();

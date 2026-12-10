@@ -203,6 +203,9 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    *2026-12-10 (ADR-0060): Node → Set Origin → Origin to Geometry, the middle of
    the mesh's bounds.*
 8. **Converting images** to WebP, PNG or JPEG.
+   *2026-12-10: File → Convert Images To converts every image at once, as one undo step,
+   passing over KTX2 images and, for JPEG, images with transparency; one image still converts
+   from the content browser's context menu.*
 9. **Naming the file** a `.gltf`'s buffer is stored in, when it's stored as a file.
 10. **Marbles Forever** (a Khronos physics asset) didn't work.
    *2026-12-10 (ADR-0061, Proposed): its colliders name meshes (`geometry.mesh`), which
