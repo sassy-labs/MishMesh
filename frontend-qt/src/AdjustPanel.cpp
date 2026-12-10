@@ -2,6 +2,7 @@
 
 #include "DocumentController.hpp"
 
+#include <QCheckBox>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -195,6 +196,15 @@ void AdjustPanel::rebuild(const QJsonObject& operation)
         auto* label = new QLabel(param.value(QStringLiteral("label")).toString(), m_fields);
         label->setMinimumWidth(96);
         row->addWidget(label);
+        if (kind == QLatin1String("toggle")) {
+            // On or off: a checkbox where a field would be.
+            auto* box = new QCheckBox(m_fields);
+            box->setProperty(ParamName, name);
+            connect(box, &QCheckBox::toggled, this, [this, name](bool on) { adjust(name, on); });
+            row->addWidget(box, 1);
+            m_fieldLayout->addLayout(row);
+            continue;
+        }
         const int count = kind == QLatin1String("vector") || kind == QLatin1String("scale") ? 3 : 1;
         for (int component = 0; component < count; ++component) {
             auto* field = new ValueField(kind, m_fields);
@@ -227,7 +237,8 @@ void AdjustPanel::rebuild(const QJsonObject& operation)
         if (!args.contains(name)) {
             const double fallback = param.value(QStringLiteral("default")).toDouble();
             const QString kind = param.value(QStringLiteral("kind")).toString();
-            args.insert(name, kind == QLatin1String("vector") || kind == QLatin1String("scale")
+            args.insert(name, kind == QLatin1String("toggle") ? QJsonValue(fallback != 0.0)
+                    : kind == QLatin1String("vector") || kind == QLatin1String("scale")
                     ? QJsonValue(QJsonArray{fallback, fallback, fallback})
                     : QJsonValue(fallback));
         }
@@ -241,6 +252,13 @@ void AdjustPanel::rebuild(const QJsonObject& operation)
 
 void AdjustPanel::updateValues(const QJsonObject& args)
 {
+    for (QCheckBox* box : m_fields->findChildren<QCheckBox*>()) {
+        const QJsonValue value = args.value(box->property(ParamName).toString());
+        if (box->isHidden() || value.isUndefined())
+            continue;
+        const QSignalBlocker block(box);
+        box->setChecked(value.toBool());
+    }
     QHash<QString, int> seen;
     for (ValueField* field : m_fields->findChildren<ValueField*>()) {
         if (field->isHidden())

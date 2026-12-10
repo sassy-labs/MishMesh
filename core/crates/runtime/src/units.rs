@@ -24,7 +24,7 @@ pub fn parse(text: &str, kind: ParamKind) -> Option<f64> {
     }
     Some(match kind {
         ParamKind::Factor => value / 100.0,
-        ParamKind::Count => value.round(),
+        ParamKind::Count | ParamKind::Toggle => value.round(),
         ParamKind::Length | ParamKind::Vector | ParamKind::Angle | ParamKind::Scale => value,
     })
 }
@@ -42,7 +42,7 @@ pub fn format(value: f64, kind: ParamKind) -> String {
     match kind {
         ParamKind::Length | ParamKind::Vector => format!("{} m", trimmed(format!("{value:.5}"))),
         ParamKind::Factor => format!("{}%", trimmed(format!("{:.2}", value * 100.0))),
-        ParamKind::Count => format!("{}", value.round()),
+        ParamKind::Count | ParamKind::Toggle => format!("{}", value.round()),
         ParamKind::Angle => format!("{}°", trimmed(format!("{value:.3}"))),
         ParamKind::Scale => trimmed(format!("{value:.4}")),
     }

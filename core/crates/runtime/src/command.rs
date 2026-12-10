@@ -54,6 +54,8 @@ pub enum ParamKind {
     Angle,
     /// Three plain numbers, `[x, y, z]`: scale factors.
     Scale,
+    /// On or off, `true` or `false` (the default is 1 for on); shown as a checkbox.
+    Toggle,
 }
 
 impl ParamKind {
@@ -65,6 +67,7 @@ impl ParamKind {
             Self::Vector => "vector",
             Self::Angle => "angle",
             Self::Scale => "scale",
+            Self::Toggle => "toggle",
         }
     }
 }
@@ -78,6 +81,17 @@ impl Param {
             default,
             min: 0.0,
             max: 1.0e6,
+        }
+    }
+
+    pub const fn toggle(name: &'static str, label: &'static str, default: bool) -> Self {
+        Self {
+            name,
+            label,
+            kind: ParamKind::Toggle,
+            default: if default { 1.0 } else { 0.0 },
+            min: 0.0,
+            max: 1.0,
         }
     }
 

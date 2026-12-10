@@ -845,6 +845,7 @@ fn param_kind(kind: &str) -> mishmesh_runtime::ParamKind {
         "vector" => mishmesh_runtime::ParamKind::Vector,
         "angle" => mishmesh_runtime::ParamKind::Angle,
         "scale" => mishmesh_runtime::ParamKind::Scale,
+        "toggle" => mishmesh_runtime::ParamKind::Toggle,
         _ => mishmesh_runtime::ParamKind::Length,
     }
 }

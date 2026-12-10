@@ -266,3 +266,40 @@ fn moving_turning_and_scaling_by_an_amount() {
         ParamKind::Angle
     );
 }
+
+#[test]
+fn bisects_clearing_is_switched_on_afterwards() {
+    let mut document = edited_cube();
+    let cut = json!({"point": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]});
+    document.run("mesh.bisect", &cut).unwrap();
+    let kinds: Vec<_> = document
+        .command_params("mesh.bisect")
+        .iter()
+        .map(|p| (p.name, p.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("clear_inner", ParamKind::Toggle),
+            ("clear_outer", ParamKind::Toggle)
+        ]
+    );
+    let both_halves = faces(&document);
+    assert_eq!(both_halves, 10, "the four side faces are each cut in two");
+
+    // Clearing the inner half keeps the plane's cut and drops what lies behind it.
+    document.adjust_last(&json!({"clear_inner": true})).unwrap();
+    assert_eq!(document.last_operation().unwrap().id, "mesh.bisect");
+    assert_eq!(faces(&document), 5);
+    let editable = document.editable().unwrap();
+    let form = &editable.form;
+    assert!(form.points().all(|p| form.position(p)[0] > -1e-4));
+
+    // Switched off again, both halves are back; one undo leaves the cube as it was.
+    document
+        .adjust_last(&json!({"clear_inner": false}))
+        .unwrap();
+    assert_eq!(faces(&document), both_halves);
+    document.undo();
+    assert_eq!(faces(&document), 6);
+}

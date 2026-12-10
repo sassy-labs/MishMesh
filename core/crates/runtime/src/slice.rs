@@ -20,7 +20,7 @@ use mishmesh_mesh::polygon::{BisectClear, CutPoint, KnifeView};
 use mishmesh_store::Transaction;
 use serde_json::Value;
 
-use crate::command::{Command, CommandError, CommandInfo, Context, Registry, floats_arg};
+use crate::command::{Command, CommandError, CommandInfo, Context, Param, Registry, floats_arg};
 use crate::edit::{Edited, editable, modify};
 
 pub(crate) fn register(registry: &mut Registry) {
@@ -156,6 +156,16 @@ impl Command for Bisect {
             menu: Some("Mesh"),
             // Blender has no key for it either: it's a tool you draw a line with.
             shortcuts: &[],
+        }
+    }
+
+    fn params(&self) -> &'static [Param] {
+        // Adjust Last Operation's, as Blender's bisect panel: the plane comes from the drag.
+        const {
+            &[
+                Param::toggle("clear_inner", "Clear Inner", false),
+                Param::toggle("clear_outer", "Clear Outer", false),
+            ]
         }
     }
 

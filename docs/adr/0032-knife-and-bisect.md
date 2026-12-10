@@ -59,4 +59,4 @@ tool shelf (ADR-0031) left a gap for them.
 ## Updates, 2026-12-10
 
 - Decision 2: a third view, Surface, is used when neither an eye nor a direction is given (scripts).
-- The redo panel now exists (Adjust Last Operation, ADR-0049), but bisect's Clear Inner and Clear Outer aren't offered in it yet: parameters have no boolean kind.
+- The redo panel now exists (Adjust Last Operation, ADR-0049), and bisect now offers Clear Inner and Clear Outer there as checkboxes (a new Toggle parameter kind).
