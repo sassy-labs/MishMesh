@@ -3,7 +3,7 @@
 //! copying and pasting (ADR-0042).
 //!
 //! ```sh
-//! cargo test --release -p mishmesh-runtime --test commands_conformance -- --ignored --nocapture
+//! cargo test --release -p mishmesh-runtime --test runtime commands_conformance:: -- --ignored --nocapture
 //! ```
 
 use std::path::{Path, PathBuf};

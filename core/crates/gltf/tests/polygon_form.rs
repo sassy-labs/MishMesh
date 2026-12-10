@@ -5,7 +5,7 @@
 //! Needs the samples (`python3 scripts/fetch-gltf-samples.py`), so it's ignored by default:
 //!
 //! ```sh
-//! cargo test -p mishmesh-gltf --test polygon_form -- --ignored --nocapture
+//! cargo test -p mishmesh-gltf --test gltf polygon_form:: -- --ignored --nocapture
 //! ```
 
 use std::path::PathBuf;

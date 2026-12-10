@@ -5,7 +5,7 @@
 //! ```sh
 //! python3 scripts/fetch-gltf-samples.py           # core and supported-extension samples (~42 MB)
 //! npm install --prefix tools/gltf-validator      # Khronos glTF validator
-//! cargo test -p mishmesh-gltf --test conformance -- --ignored --nocapture
+//! cargo test -p mishmesh-gltf --test gltf conformance:: -- --ignored --nocapture
 //! ```
 //!
 //! For every model: import it; export `.gltf` + files, validate (no errors), re-import and compare
@@ -17,7 +17,7 @@
 //! one (ADR-0035) must leave a valid file without it, and undo to the same document.
 //! Warnings the export adds beyond the original's are reported but don't fail the test.
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

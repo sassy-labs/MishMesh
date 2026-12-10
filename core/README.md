@@ -52,5 +52,5 @@ npm install --prefix tools/gltf-validator
 ```
 
 ```bash
-cargo test --manifest-path core/Cargo.toml -p mishmesh-gltf --release --test conformance -- --ignored --nocapture
+cargo test --manifest-path core/Cargo.toml -p mishmesh-gltf --release --test gltf conformance:: -- --ignored --nocapture
 ```

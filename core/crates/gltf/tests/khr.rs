@@ -1,7 +1,7 @@
 //! The Khronos extensions MishMesh supports (ADR-0017): opening files that require them, their
 //! typed document data, and saving it back.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 

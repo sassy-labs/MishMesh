@@ -1,6 +1,6 @@
 //! Compressed files decoded on open and saved uncompressed (ADR-0017).
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 

@@ -7,7 +7,7 @@
 //! after rollbacks and undos. Items carry an indexed parent link with cascading deletes; the index
 //! must match a brute-force scan after every step.
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 

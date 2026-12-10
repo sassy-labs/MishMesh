@@ -1,6 +1,6 @@
 //! Tables defined at run time (ADR-0015).
 
-mod common;
+use crate::common;
 
 use common::Item;
 use mishmesh_store::{

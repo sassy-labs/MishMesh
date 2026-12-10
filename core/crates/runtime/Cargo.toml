@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+# The files in tests/ are modules of tests/main.rs (one program), not programs of their own.
+autotests = false
 
 [dependencies]
 image.workspace = true
@@ -18,3 +20,7 @@ mishmesh-gltf.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "runtime"
+path = "tests/main.rs"

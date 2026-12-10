@@ -1,6 +1,6 @@
 //! Test tables shared by the store's integration tests.
 
-// Each test binary uses a different subset of these.
+// Each test file uses a different subset of these.
 #![allow(dead_code)]
 
 use mishmesh_store::{Handle, OrderKey, Table};

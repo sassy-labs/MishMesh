@@ -1,6 +1,6 @@
 //! Import, export and round trips of a "kitchen sink" glTF that uses every core feature.
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

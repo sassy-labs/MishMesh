@@ -201,7 +201,7 @@ fn files_changed_by_other_tools_open_without_a_stale_polygon_form() {
 /// comes back as it was. Needs the samples (`python3 scripts/fetch-gltf-samples.py`):
 ///
 /// ```sh
-/// cargo test -p mishmesh-gltf --test editable_mesh -- --ignored --nocapture
+/// cargo test -p mishmesh-gltf --test gltf editable_mesh:: -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore = "needs the glTF samples"]

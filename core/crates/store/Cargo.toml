@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+# The files in tests/ are modules of tests/main.rs (one program), not programs of their own.
+autotests = false
 
 [dependencies]
 mishmesh-store-derive.workspace = true
@@ -15,3 +17,7 @@ proptest.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "store"
+path = "tests/main.rs"

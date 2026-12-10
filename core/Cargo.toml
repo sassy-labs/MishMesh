@@ -62,6 +62,12 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
 
+# Debug builds keep line numbers (for panics and backtraces) but not full debug info: the test
+# programs and the app link much faster and are a fraction of the size. A debugger then can't show
+# local variables; set `debug = true` here while you need it.
+[profile.dev]
+debug = "line-tables-only"
+
 # Optimize dependencies even in debug builds: image decoding, wgpu and friends are unusably slow
 # unoptimized (a 2K texture takes seconds), while our own crates stay quick to debug.
 [profile.dev.package."*"]

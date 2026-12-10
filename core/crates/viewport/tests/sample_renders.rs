@@ -2,7 +2,7 @@
 //! `scripts/fetch-gltf-samples.py` and a GPU:
 //!
 //! ```sh
-//! cargo test -p mishmesh-viewport --test sample_renders -- --ignored --nocapture
+//! cargo test -p mishmesh-viewport --test viewport sample_renders:: -- --ignored --nocapture
 //! ```
 
 use std::path::{Path, PathBuf};
