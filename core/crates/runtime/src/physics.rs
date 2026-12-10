@@ -214,7 +214,15 @@ fn shape_collider(
     if convex_hull {
         ColliderBuilder::convex_hull(&local)
     } else {
-        ColliderBuilder::trimesh(local, triangles).ok()
+        // Contacts take the neighbouring triangles into account, so a ball rolling across the
+        // edges between them doesn't catch on them. Two-sided: a mesh is solid from either side,
+        // whichever way its triangles face.
+        ColliderBuilder::trimesh_with_flags(
+            local,
+            triangles,
+            rapier3d::prelude::TriMeshFlags::FIX_INTERNAL_EDGES_TWO_SIDED,
+        )
+        .ok()
     }
 }
 
@@ -375,7 +383,9 @@ impl Simulation {
 
         let mut handles: HashMap<Handle<Node>, (RigidBodyHandle, (V, Q))> = HashMap::new();
         let mut moving = Vec::new();
-        for (&node, body) in &bodies_of {
+        // In the scene's order, so a file simulates the same way every time (the solver works
+        // through bodies in the order they're added).
+        for (node, body) in nodes.iter().filter_map(|n| Some((*n, bodies_of.get(n)?))) {
             let (t, r, _) = world(read, node);
             // A kinematic body keeps its velocity: it moves at it, pushing what it meets.
             let builder = if body.is_kinematic {
@@ -660,5 +670,40 @@ impl Command for Apply {
             tx.set(Node::ROTATION, node, pose.rotation)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mishmesh_store::Read;
+    use serde_json::json;
+
+    use crate::Document;
+
+    #[test]
+    fn bodies_join_the_simulation_in_the_scenes_order() {
+        // The solver works through bodies in the order they're added, and a scene like a marble
+        // run comes out differently for each order: in the scene's, it's the same every time.
+        let nodes: Vec<_> = (0..16)
+            .map(|i| {
+                json!({"name": format!("Body {i}"), "translation": [i as f32, 0.0, 0.0],
+                       "extensions": {"KHR_physics_rigid_bodies": {"motion": {"mass": 1.0}}}})
+            })
+            .collect();
+        let json = json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_physics_rigid_bodies"],
+            "scenes": [{"nodes": (0..16).collect::<Vec<_>>()}],
+            "nodes": nodes
+        });
+        let document =
+            Document::open(json.to_string().as_bytes(), &mut |_| Err(String::new())).unwrap();
+        let scene = super::shown(document.store());
+        for _ in 0..4 {
+            let simulation = super::Simulation::new(document.store());
+            let order: Vec<_> = simulation.moving.iter().map(|m| m.1).collect();
+            assert_eq!(order, scene);
+        }
+        assert_eq!(document.store().count::<mishmesh_document::RigidBody>(), 16);
     }
 }

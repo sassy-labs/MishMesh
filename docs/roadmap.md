@@ -212,8 +212,9 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    URI) can now be typed into when unset, and emptying one unsets it.*
 10. **Marbles Forever** (a Khronos physics asset) didn't work.
    *2026-12-10 (ADR-0061, Proposed): its colliders name meshes (`geometry.mesh`), which
-   MishMesh read as nothing; its spiral is a kinematic body moving at its velocity. The marbles
-   now roll and are lifted, but slip back down the spiral partway; that's left to tune.*
+   MishMesh read as nothing; its spiral is a kinematic body moving at its velocity. Triangle
+   meshes now smooth their inner edges, so the marbles ride the spiral to the top and go round,
+   and a file simulates the same way every time.*
    It also didn't open from Finder: the app ignored the open requests macOS sends.
    *2026-12-10: MishMesh now declares glTF and GLB documents, so Open With lists it and
    double-clicking can use it, and opens what Finder or the Dock hands it (asking first to

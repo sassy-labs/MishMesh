@@ -28,6 +28,12 @@ marbles fell through every track, its spiral elevator stood still, and so its wh
    drawn as edges when the node is selected.
 3. **Kinematic bodies move at their velocity**, turning and pushing what they meet, and
    velocities (a dynamic body's starting ones too) are in the node's space.
+4. **Triangle-mesh colliders smooth their inner edges** (Rapier's
+   `FIX_INTERNAL_EDGES_TWO_SIDED`): a contact takes the neighbouring triangles into account, so a
+   ball rolling across the edges between them doesn't catch on them and get knocked off. Two-sided,
+   so a mesh is solid from either side whichever way its triangles face.
+5. **Bodies join the simulation in the scene's order**, not a hash map's (which differed on every
+   run), so a file simulates the same way every time.
 
 ## Alternatives considered
 
@@ -38,13 +44,19 @@ marbles fell through every track, its spiral elevator stood still, and so its wh
 
 ## Consequences
 
-- The marbles now land on the tracks, roll down them, turn the wheel and reach the spiral, which
-  lifts them. They slip back down once lifted about a third of its height, so they don't yet go
-  round forever; that is left to tune (contact, friction and step settings), with no reference
-  simulation to compare against.
+- The marbles now land on the tracks, roll down them, turn the wheel, and are lifted to the top
+  of the spiral and go round again: 18 laps in three simulated minutes. Without smoothing they
+  caught on the spiral's edges and fell back a third of the way up.
+- The Khronos Sample Viewer simulates with NVIDIA PhysX at the same 1/60 s step. With bodies
+  added in other orders (measured while comparing settings), marbles sometimes went through the
+  floor after a minute or more, three times at the same spot near its rim; in the scene's order
+  they don't within three minutes. Rapier stays: its results were made repeatable, not identical
+  to PhysX's.
+- Tried and left out: driving kinematic bodies by position (fewer laps), one-sided smoothing
+  (more marbles lost), continuous collision detection (no change), smaller steps (marbles lost).
 - A fitted hull can no longer be reshaped in edit mode, as it isn't on a node.
 - Test: `runtime/tests/physics.rs`
   (`mesh_colliders_are_meshes_in_their_nodes_space_and_kinematic_bodies_spin`): a floor mesh in a
   turned node's XY plane, by `mesh` and by `node`, stops a ball and round-trips as `mesh`; a turned
   kinematic body spins about its own Z. `fitting.rs`'s test checks the hull and mesh colliders sit
-  on the node.
+  on the node; `physics.rs`'s that bodies join in the scene's order.
