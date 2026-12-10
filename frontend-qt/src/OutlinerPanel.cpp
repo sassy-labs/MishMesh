@@ -18,7 +18,9 @@
 
 #include <functional>
 #include <optional>
+#include <QCursor>
 #include <QMenu>
+#include <QPainter>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -74,6 +76,29 @@ public:
     }
 
 protected:
+    // A hovered or selected row's background, painted here as one rounded strip across the
+    // whole row (the stylesheet leaves this tree's rows clear): Qt paints the indentation, the
+    // arrow and the item separately, which left blocks and notches beside the arrows.
+    void drawRow(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        const bool selected = selectionModel() && selectionModel()->isSelected(index);
+        const bool hovered = option.state.testFlag(QStyle::State_MouseOver)
+            || indexAt(viewport()->mapFromGlobal(QCursor::pos())) == index && viewport()->underMouse();
+        if (selected || hovered) {
+            const bool dark = palette().color(QPalette::Window).lightness() < 128;
+            QColor fill = selected ? palette().color(QPalette::Highlight) : palette().color(QPalette::WindowText);
+            fill.setAlphaF(selected ? (dark ? 0.32f : 0.20f) : (dark ? 0.063f : 0.051f));
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(fill);
+            const QRectF row = QRectF(option.rect).adjusted(4, 0, -4, 0);
+            painter->drawRoundedRect(row, 5, 5);
+            painter->restore();
+        }
+        QTreeWidget::drawRow(painter, option, index);
+    }
+
     QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override
     {
         QList<QTreeWidgetItem*> nodes;

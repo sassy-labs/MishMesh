@@ -244,14 +244,21 @@ QRadioButton::indicator:checked { width: 8px; height: 8px; border: 4px solid $ac
 
 QTreeView, QListView, QTableView { background: transparent; border: none; outline: 0;
     selection-background-color: $accentSoft$; selection-color: $text$; }
-QTreeView { show-decoration-selected: 1; }
+QTreeView { show-decoration-selected: 0; }
 QTreeView::item { min-height: 22px; border-top-right-radius: 5px; border-bottom-right-radius: 5px; }
 QTreeView::item:hover, QListView::item:hover { background: $hover$; }
 QTreeView::item:selected, QListView::item:selected { background: $accentSoft$; color: $text$; }
 QListView::item { border-radius: 6px; }
-QTreeView::branch { background: transparent; border-top-left-radius: 5px; border-bottom-left-radius: 5px; }
+/* The branch area is painted here alone, a square cell per indentation level so a hovered or
+   selected row's cells join up; the view's own decoration fill painted it a second time, in a
+   different colour, beside the arrows. */
+QTreeView::branch { background: transparent; border: none; }
 QTreeView::branch:hover { background: $hover$; }
 QTreeView::branch:selected { background: $accentSoft$; }
+/* The outliner paints its rows' hover and selection itself, as one strip. */
+OutlinerPanel QTreeView::item, OutlinerPanel QTreeView::item:hover, OutlinerPanel QTreeView::item:selected,
+OutlinerPanel QTreeView::branch, OutlinerPanel QTreeView::branch:hover, OutlinerPanel QTreeView::branch:selected {
+    background: transparent; }
 QTreeView::branch:closed:has-children { image: url($chevronRight$); }
 QTreeView::branch:open:has-children { image: url($chevron$); }
 QHeaderView::section { color: $secondary$; background: transparent; border: none; border-bottom: 1px solid $border$;
