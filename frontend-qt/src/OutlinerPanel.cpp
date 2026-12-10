@@ -6,6 +6,9 @@
 
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QFrame>
+#include <QJsonDocument>
+#include <QMimeData>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -40,12 +43,71 @@ bool isComponentKey(const QString& key)
     return key.startsWith(QLatin1Char('c'));
 }
 
+// The node rows dragged within the outliner (ADR-0053), alongside the first one as an object of
+// the document (so it can also be dropped on a scene, a viewport or a property): their nodes in
+// the tree's order, and the scene they were dragged from.
+const QString NodesMimeType = QStringLiteral("application/x-mishmesh-nodes");
+
+// The scene row an item is under, if any.
+QTreeWidgetItem* sceneItemOf(QTreeWidgetItem* item)
+{
+    while (item && item->data(0, SceneRole).isNull())
+        item = item->parent();
+    return item;
+}
+
+// A node's own row: not a scene's, not a component's.
+bool isNodeItem(const QTreeWidgetItem* item)
+{
+    return item && item->data(0, SceneRole).isNull() && item->data(0, TableRole).toString().isEmpty()
+        && item->data(0, NodeRole).value<quint64>() != 0;
+}
+
+// A tree whose node rows drag as the document's nodes.
+class NodeTree final : public QTreeWidget
+{
+public:
+    NodeTree(const DocumentController& controller, QWidget* parent)
+        : QTreeWidget(parent)
+        , m_controller(controller)
+    {
+    }
+
+protected:
+    QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override
+    {
+        QList<QTreeWidgetItem*> nodes;
+        for (QTreeWidgetItemIterator it(const_cast<NodeTree*>(this)); *it; ++it)
+            if (items.contains(*it) && isNodeItem(*it))
+                nodes << *it;
+        if (nodes.isEmpty())
+            return nullptr;
+        QMimeData* data = objectdrag::encode(m_controller, QStringLiteral("Node"), nodes.first()->data(0, NodeRole).value<quint64>());
+        QJsonArray rows;
+        for (const QTreeWidgetItem* item : nodes)
+            rows << QString::number(item->data(0, NodeRole).value<quint64>());
+        QJsonObject list{{"nodes", rows}};
+        if (QTreeWidgetItem* scene = sceneItemOf(nodes.first()))
+            list[QStringLiteral("from")] = QString::number(scene->data(0, SceneRole).value<quint64>());
+        data->setData(NodesMimeType, QJsonDocument(list).toJson(QJsonDocument::Compact));
+        return data;
+    }
+
+    QStringList mimeTypes() const override { return {objectdrag::MimeType, NodesMimeType}; }
+
+    // Dropping never takes the dragged rows away here: the document's change rebuilds the tree.
+    Qt::DropActions supportedDropActions() const override { return Qt::CopyAction; }
+
+private:
+    const DocumentController& m_controller;
+};
+
 } // namespace
 
 OutlinerPanel::OutlinerPanel(DocumentController& controller, QWidget* parent)
     : QWidget(parent)
     , m_controller(controller)
-    , m_tree(new QTreeWidget(this))
+    , m_tree(new NodeTree(controller, this))
     , m_filter(new QLineEdit(this))
 {
     auto* layout = new QVBoxLayout(this);
@@ -100,6 +162,20 @@ OutlinerPanel::OutlinerPanel(DocumentController& controller, QWidget* parent)
     // Assets dragged from the bottom panel onto a node become its components; meshes, cameras
     // and lights dropped on a scene or empty space become new nodes.
     m_tree->viewport()->setAcceptDrops(true);
+    // Nodes dragged within the tree: onto a node to parent them to it, between rows to put them
+    // there, onto a scene to make them its roots (ADR-0053).
+    m_tree->setDragEnabled(true);
+    m_tree->setDragDropMode(QAbstractItemView::DragDrop);
+    m_tree->setDefaultDropAction(Qt::CopyAction);
+    m_dropLine = new QFrame(m_tree->viewport());
+    m_dropLine->setFixedHeight(2);
+    m_dropLine->setAutoFillBackground(true);
+    {
+        QPalette line = m_dropLine->palette();
+        line.setColor(QPalette::Window, palette().color(QPalette::Active, QPalette::Highlight));
+        m_dropLine->setPalette(line);
+    }
+    m_dropLine->hide();
     m_tree->viewport()->installEventFilter(this);
     connect(m_tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item) {
         if (const quint64 scene = item->data(0, SceneRole).value<quint64>())
@@ -384,6 +460,135 @@ bool OutlinerPanel::eventFilter(QObject* watched, QEvent* event)
             item->setBackground(0, color);
         }
     };
+    // Nodes dragged within the tree (ADR-0053): the `node.reparent` arguments for where they'd
+    // go, with the row to highlight (onto a node or a scene) or where to draw the line between
+    // rows; nothing where they can't go (under themselves).
+    struct Placement {
+        QJsonObject args;
+        QTreeWidgetItem* onto = nullptr;
+        QRect line;
+    };
+    const auto placementAt = [this](const QDropEvent* drop) -> std::optional<Placement> {
+        const QMimeData* mime = drop->mimeData();
+        const auto object = objectdrag::decode(mime);
+        if (!mime->hasFormat(NodesMimeType) || !object || object->document != m_controller.documentId())
+            return std::nullopt;
+        const QJsonObject list = QJsonDocument::fromJson(mime->data(NodesMimeType)).object();
+        QSet<quint64> dragged;
+        for (const QJsonValue& node : list[QStringLiteral("nodes")].toArray())
+            dragged.insert(node.toString().toULongLong());
+        const auto nodeOf = [](const QTreeWidgetItem* item) {
+            return QString::number(item->data(0, NodeRole).value<quint64>());
+        };
+        const auto underDragged = [&dragged](QTreeWidgetItem* item) {
+            for (; item; item = item->parent())
+                if (isNodeItem(item) && dragged.contains(item->data(0, NodeRole).value<quint64>()))
+                    return true;
+            return false;
+        };
+        Placement placement;
+        placement.args = QJsonObject{{"nodes", list[QStringLiteral("nodes")]}};
+        if (list.contains(QStringLiteral("from")))
+            placement.args[QStringLiteral("from")] = list[QStringLiteral("from")];
+        const QPoint at = drop->position().toPoint();
+        QTreeWidgetItem* item = m_tree->itemAt(at);
+        // A component's row stands for its node's.
+        while (item && !item->data(0, TableRole).toString().isEmpty())
+            item = item->parent();
+        if (!item) {
+            // Empty space: the end of the scene the viewports show.
+            for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+                QTreeWidgetItem* scene = m_tree->topLevelItem(i);
+                if (!scene->data(0, SceneRole).isNull() && scene->data(0, ViewedRole).toBool()) {
+                    placement.args[QStringLiteral("scene")] = QString::number(scene->data(0, SceneRole).value<quint64>());
+                    placement.onto = scene;
+                    return placement;
+                }
+            }
+            return std::nullopt;
+        }
+        if (!item->data(0, SceneRole).isNull()) {
+            placement.args[QStringLiteral("scene")] = QString::number(item->data(0, SceneRole).value<quint64>());
+            placement.onto = item;
+            return placement;
+        }
+        // The middle of a row parents to it; its top or bottom quarter puts them before or after.
+        const QRect rect = m_tree->visualItemRect(item);
+        const int band = std::max(rect.height() / 4, 2);
+        const bool above = at.y() < rect.top() + band;
+        const bool below = at.y() > rect.bottom() - band;
+        if (!above && !below) {
+            if (underDragged(item))
+                return std::nullopt;
+            placement.args[QStringLiteral("parent")] = nodeOf(item);
+            placement.onto = item;
+            return placement;
+        }
+        QTreeWidgetItem* parent = item->parent();
+        const auto siblingAt = [this, parent](int index) -> QTreeWidgetItem* {
+            const int count = parent ? parent->childCount() : m_tree->topLevelItemCount();
+            if (index < 0 || index >= count)
+                return nullptr;
+            return parent ? parent->child(index) : m_tree->topLevelItem(index);
+        };
+        const int index = parent ? parent->indexOfChild(item) : m_tree->indexOfTopLevelItem(item);
+        // The first sibling at or after the gap that isn't itself being moved.
+        int next = below ? index + 1 : index;
+        while (siblingAt(next) && (!isNodeItem(siblingAt(next)) || underDragged(siblingAt(next))))
+            ++next;
+        if (QTreeWidgetItem* before = siblingAt(next))
+            placement.args[QStringLiteral("before")] = nodeOf(before);
+        if (isNodeItem(parent)) {
+            if (underDragged(parent))
+                return std::nullopt;
+            placement.args[QStringLiteral("parent")] = nodeOf(parent);
+        } else if (parent && !parent->data(0, SceneRole).isNull()) {
+            placement.args[QStringLiteral("scene")] = QString::number(parent->data(0, SceneRole).value<quint64>());
+        }
+        const int y = below ? rect.bottom() + 1 : rect.top();
+        placement.line = QRect(rect.left(), y - 1, m_tree->viewport()->width() - rect.left(), 2);
+        return placement;
+    };
+    const auto showPlacement = [this, &highlight](const std::optional<Placement>& placement) {
+        highlight(placement ? placement->onto : nullptr);
+        if (placement && placement->line.isValid()) {
+            m_dropLine->setGeometry(placement->line);
+            m_dropLine->show();
+            m_dropLine->raise();
+        } else {
+            m_dropLine->hide();
+        }
+    };
+    if (const auto* drop = dynamic_cast<QDropEvent*>(event);
+        drop && drop->mimeData() && drop->mimeData()->hasFormat(NodesMimeType)
+        && objectdrag::decode(drop->mimeData()).value_or(objectdrag::Dragged{}).document == m_controller.documentId()) {
+        auto* mutableDrop = static_cast<QDropEvent*>(event);
+        const std::optional<Placement> placement = placementAt(drop);
+        if (event->type() == QEvent::Drop) {
+            showPlacement(std::nullopt);
+            if (placement) {
+                mutableDrop->setDropAction(Qt::CopyAction);
+                mutableDrop->accept();
+                // After the drop returns: the change rebuilds the rows the drag came from.
+                QTimer::singleShot(0, this, [this, args = placement->args] {
+                    m_controller.run(QStringLiteral("node.reparent"), args);
+                });
+            } else {
+                mutableDrop->ignore();
+            }
+            return true;
+        }
+        showPlacement(placement);
+        // Entering is always taken (the drag starts over its own rows, where it can't go), or
+        // no moves would follow.
+        if (placement || event->type() == QEvent::DragEnter) {
+            mutableDrop->setDropAction(Qt::CopyAction);
+            mutableDrop->accept();
+        } else {
+            mutableDrop->ignore();
+        }
+        return true;
+    }
     switch (event->type()) {
     case QEvent::DragEnter:
     case QEvent::DragMove: {
@@ -408,6 +613,7 @@ bool OutlinerPanel::eventFilter(QObject* watched, QEvent* event)
     }
     case QEvent::DragLeave:
         highlight(nullptr);
+        m_dropLine->hide();
         return true;
     case QEvent::Drop: {
         auto* drop = static_cast<QDropEvent*>(event);

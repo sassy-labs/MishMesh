@@ -4,6 +4,7 @@
 #include <QWidget>
 
 class DocumentController;
+class QFrame;
 class QLineEdit;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -12,7 +13,7 @@ class QTreeWidgetItem;
 // nodes in the document, and the document's selection is shown here. A right click offers what
 // can be done with a scene or node (add a child or a component, delete); assets dragged from the
 // bottom panel onto a node become its components (a mesh, camera or light) or dress its mesh (a
-// material or texture).
+// material or texture). Nodes dragged within it are reparented or reordered (ADR-0053).
 class OutlinerPanel final : public QWidget
 {
     Q_OBJECT
@@ -43,6 +44,8 @@ private:
     bool m_updating = false;
     // The node row an asset dragged over the tree would land on, highlighted.
     QTreeWidgetItem* m_dropItem = nullptr;
+    // Where nodes dragged within the tree would go between rows.
+    QFrame* m_dropLine = nullptr;
     // Rows the user collapsed, and components (collapsed at first) the user expanded, kept across
     // rebuilds.
     QSet<QString> m_collapsed;

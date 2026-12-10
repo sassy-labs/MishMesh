@@ -58,6 +58,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0050](0050-typed-gizmo-amounts.md) | Typed gizmo amounts | **Accepted** | — |
 | [0051](0051-box-and-paint-selection.md) | Box and paint selection | **Accepted** | — |
 | [0052](0052-separate-selection.md) | Separate the selection in edit mode | **Accepted** | — |
+| [0053](0053-reparenting-by-dragging.md) | Reparenting nodes by dragging in the outliner | Proposed | — |
 
 ## Template
 

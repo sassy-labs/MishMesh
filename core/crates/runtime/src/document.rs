@@ -183,6 +183,7 @@ impl Document {
         crate::clipboard::register(&mut commands);
         crate::import::register(&mut commands);
         crate::restructure::register(&mut commands);
+        crate::parenting::register(&mut commands);
         crate::transforms::register(&mut commands);
         crate::cameras::register(&mut commands);
         crate::keyframes::register(&mut commands);

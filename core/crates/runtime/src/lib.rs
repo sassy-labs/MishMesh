@@ -43,6 +43,7 @@ pub mod math;
 pub mod modeling;
 pub mod morph;
 pub mod occlusion;
+pub mod parenting;
 pub mod physics;
 pub mod posed;
 pub mod preview;
