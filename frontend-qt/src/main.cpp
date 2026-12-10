@@ -61,7 +61,9 @@ int main(int argc, char* argv[])
                 settings.compression = mishmesh::ExportCompression::Meshopt;
             else if (dialog.endsWith(u"draco"))
                 settings.compression = mishmesh::ExportCompression::Draco;
-            target = new ExportDialog(settings, &window);
+            // A node is selected when MISHMESH_SCREENSHOT_SELECT names one, as File → Export… checks.
+            const bool hasSelection = !qEnvironmentVariable("MISHMESH_SCREENSHOT_SELECT").isEmpty();
+            target = new ExportDialog(settings, hasSelection, &window);
             target->show();
         } else if (dialog.startsWith(u"quicklook-")) {
             // =quicklook-<Table>: Quick Look on the content browser's first object of that kind.
