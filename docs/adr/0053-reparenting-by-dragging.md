@@ -1,6 +1,6 @@
 # 0053 — Reparenting nodes by dragging in the outliner
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-10
 
 ## Context

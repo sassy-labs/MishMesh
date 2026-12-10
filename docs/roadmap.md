@@ -165,7 +165,7 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    new node right after the edited one; editing carries on in what's left.*
 6. **Reparenting by dragging** in the outliner: drop a node on another to parent it, between
    nodes to reorder, and on the scene to unparent, keeping where it is in the world.
-   *2026-12-10 (ADR-0053, Proposed): drag node rows onto a node, between rows or onto a
+   *2026-12-10 (ADR-0053): drag node rows onto a node, between rows or onto a
    scene; they keep where they are in the world.*
 7. **Proportional editing** (O): moves, rotations and scales fall off around the selection.
    Comes with soft selection, where each point has a selected amount from 0 to 1 that
