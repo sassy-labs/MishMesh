@@ -12,7 +12,8 @@ Trackball orbit method and Maya's tumble do.
 
 ## Decision
 
-1. **A preference, View → Viewpoint → Arcball Orbiting**, off by default. It applies to every
+1. **A preference, View → Viewpoint → Orbit Method: Turntable (the default) or Arcball**
+   (a single Arcball Orbiting toggle at first; a choice of the two since 2026-12-10). It applies to every
    view, and is remembered between sessions (in the app's settings, not the file), as Blender
    keeps its Orbit Method in Preferences. It has no shortcut: it's a preference, not something
    switched mid-task.

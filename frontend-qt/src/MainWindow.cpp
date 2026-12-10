@@ -403,19 +403,30 @@ void MainWindow::buildMenus()
                 else
                     statusBar()->clearMessage();
             });
-        // How dragging orbits every view (ADR-0056), remembered between sessions as Blender's
-        // Orbit Method preference: the turntable keeps +Y up, the arcball tumbles and rolls.
-        auto* arcball = viewpoint->addAction(tr("Arc&ball Orbiting"), this, [this](bool on) {
-            QSettings().setValue(QStringLiteral("arcballOrbit"), on);
+        // How dragging orbits every view (ADR-0056), a choice remembered between sessions as
+        // Blender's Orbit Method preference: the turntable (the default) keeps +Y up, the arcball
+        // tumbles and rolls.
+        {
+            auto* method = viewpoint->addMenu(tr("Orbit &Method"));
+            auto* group = new QActionGroup(method);
+            const bool arcball = QSettings().value(QStringLiteral("arcballOrbit"), false).toBool();
+            for (const auto& [text, tip, on] :
+                 {std::tuple{tr("&Turntable"), tr("Dragging turns the view about the up axis, keeping +Y up"), false},
+                  std::tuple{tr("&Arcball"),
+                             tr("Dragging tumbles the view freely, rolling it near the edges of the view"), true}}) {
+                auto* action = method->addAction(text, this, [this, on] {
+                    QSettings().setValue(QStringLiteral("arcballOrbit"), on);
+                    for (int i = 0; i < 4; ++i)
+                        m_viewports->viewport(i)->setArcball(on);
+                });
+                action->setCheckable(true);
+                action->setToolTip(tip);
+                action->setChecked(on == arcball);
+                group->addAction(action);
+            }
+            method->setToolTipsVisible(true);
             for (int i = 0; i < 4; ++i)
-                m_viewports->viewport(i)->setArcball(on);
-        });
-        arcball->setCheckable(true);
-        arcball->setToolTip(tr("Dragging tumbles the view freely, rolling it near the edges, instead of keeping +Y up"));
-        if (QSettings().value(QStringLiteral("arcballOrbit"), false).toBool()) {
-            arcball->setChecked(true);
-            for (int i = 0; i < 4; ++i)
-                m_viewports->viewport(i)->setArcball(true);
+                m_viewports->viewport(i)->setArcball(arcball);
         }
         viewpoint->addSeparator();
         auto* orthographic = viewpoint->addAction(tr("&Orthographic"), this, [this](bool on) {

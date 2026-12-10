@@ -187,6 +187,7 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    clicking Front looks from the back; the same for the other axes.
    *2026-12-10: done; faces and axis ends both.*
 3. **The orbit method as a menu choice**: Turntable (the default) or Arcball.
+   *2026-12-10: done, View → Viewpoint → Orbit Method.*
 4. **Sharp dropdown arrows** on high-resolution screens, without the dark shapes beside them.
 5. **Grid levels that fade gradually** when zooming out, rather than switching.
 6. **A plane collider shape.**
