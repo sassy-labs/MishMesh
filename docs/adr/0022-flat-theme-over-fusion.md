@@ -48,3 +48,8 @@ corners, soft hover fills, quiet greys and one accent colour.
   stylesheet's.
 - Stylesheet images can't be SVG in this Qt build (no Qt SVG), so the theme paints its few glyphs
   into PNGs when it starts.
+
+## Updates, 2026-12-10
+
+- Decision 2: the accent colour was read only at launch. On macOS it is now followed while the app runs (NSSystemColorsDidChangeNotification); on Windows and Linux it is still read at launch.
+- The consequence that stylesheet images can't be SVG no longer holds: Qt Svg is a dependency since ADR-0039. The theme still paints its glyphs to PNGs, by choice.

@@ -1,4 +1,4 @@
-# 0028 — Ambient occlusion and thickness baked by CPU ray tracing
+# 0028 — Ambient occlusion and thickness baked by ray tracing
 
 - Status: Proposed
 - Date: 2026-10-31
@@ -57,3 +57,8 @@ thickness. MishMesh could rebake textures between UV sets (ADR-0023) but not mak
 - A bake runs in the background: the toolbar's status panel shows its progress and can stop
   it, and the document stays editable meanwhile. One task runs at a time.
 - Meshes without UVs can't bake (pack a set first).
+
+## Updates, 2026-12-10
+
+- Retitled: occlusion traces on the GPU (decision 2), with the CPU as the fallback and for the command.
+- Rapier, which builds on parry, is now a dependency (ADR-0029), but the baker keeps its own BVH, which the GPU tracer mirrors.

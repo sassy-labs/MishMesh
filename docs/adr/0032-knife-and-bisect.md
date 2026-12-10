@@ -55,3 +55,8 @@ tool shelf (ADR-0031) left a gap for them.
   are left uncut.
 - Knife extras from Blender (angle constraint C, cut-through Z, closing the loop by clicking the
   first point to cut a hole inside one face) are left for later.
+
+## Updates, 2026-12-10
+
+- Decision 2: a third view, Surface, is used when neither an eye nor a direction is given (scripts).
+- The redo panel now exists (Adjust Last Operation, ADR-0049), but bisect's Clear Inner and Clear Outer aren't offered in it yet: parameters have no boolean kind.

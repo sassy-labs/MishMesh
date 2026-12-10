@@ -86,3 +86,9 @@ by the core.
 - A camera view letterboxes rather than crops, so the viewport shows a little beyond the camera's
   frame, dimmed, as Blender does; there's no "lock camera to view" (navigating moves the view, not
   the camera) yet.
+
+## Updates, 2026-12-10
+
+- Decision 1's roll is no longer only for scene cameras: since ADR-0056 the arcball keeps a roll in ordinary views, and turning to an axis view eases it away.
+- The navigation cube also turns to the opposite side when the face already looked from is clicked, and its turns level the roll (ADR-0056).
+- Still open: auto-perspective, locking a camera to the view, and orthographic splats.

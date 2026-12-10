@@ -41,3 +41,8 @@ spot size, blend and clip distances with handles; Maya and Unity do the same wit
 
 - A camera without its own aspect ratio draws its volume as if 3:2.
 - A light without a range shows its range handle at a fixed size on screen; dragging it sets one.
+
+## Updates, 2026-12-10
+
+- Value edit mode also covers collider and trigger shapes (ADR-0029, ADR-0059). Dragging one is undone as Edit Shape.
+- A light without a range draws no range, only its handle at a fixed size.

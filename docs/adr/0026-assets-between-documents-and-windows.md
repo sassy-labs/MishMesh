@@ -48,3 +48,7 @@ way to open a second document beside the first.
 - A drag builds its package when it starts, so dragging a heavy mesh costs an export up front.
 - Objects copied in are new rows: dragging the same material twice makes two copies.
 - Python scripts can't reach documents in windows after the first.
+
+## Updates, 2026-12-10
+
+- Decision 2's copying of each row as its typed value is amended by ADR-0042 §5: every table is copied with Transaction::copy_row_from.

@@ -47,3 +47,7 @@ overlay (`hud.rs`) draws only vector shapes and stroke text: no icons, tooltips 
 - **Drawing the shelf in the core's HUD**: per-view and truly overlaid, like Blender, but needs
   icons drawn as vector shapes, hover tooltips and menus routed through the viewport window.
   Worth revisiting if views need their own shelves in split layouts.
+
+## Updates, 2026-12-10
+
+- The edit-mode shelf now starts with Box Select and Paint Select (ADR-0051) and Proportional Editing with its falloff menu (ADR-0054): Box | Paint | Proportional | Extrude, Inset, Bevel | Loop Cut, Knife, Bisect, Subdivide | Merge, Dissolve, Delete.

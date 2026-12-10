@@ -67,3 +67,7 @@ morph target deltas included, and derives primitives from it in the same transac
 - Bevel has one segment; rounded profiles, vertex bevels and clamping overlaps come later.
 - Automatic weights can leak between limbs close together; the weight brush fixes them.
 - Removing a morph target doesn't renumber animation channels that key weights by index.
+
+## Updates, 2026-12-10
+
+- Decision 5, amended by ADR-0061: Fit Convex Hull Collider puts the hull on the node itself, as a mesh no node shows, named by the node's collider and drawn as edges when the node is selected. It is no longer editable. Implicit shapes, the plane included (ADR-0059), still go on a "… Collider" child.

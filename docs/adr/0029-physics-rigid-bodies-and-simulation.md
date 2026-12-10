@@ -47,3 +47,10 @@ extensions, and couldn't author them or show what they'd do.
 - The simulation (Physics → Simulate, Option-Command-P, or the toolbar's atom) steps sixty times
   a second; colliders a rigid body doesn't own are fixed, a mesh geometry collides as its triangles
   or its convex hull, and gravity is the world's -Y at 9.81 m/s².
+
+## Updates, 2026-12-10
+
+- ADR-0059 added plane colliders. ADR-0061 changed mesh colliders: geometry names a mesh in the collider node's space (glTF's geometry.mesh), not a node.
+- Kinematic bodies move at their velocity, in node space. Triangle-mesh colliders smooth their inner edges. Bodies join the simulation in the scene's order, so a run repeats exactly (ADR-0061).
+- Physics also has Restart Simulation.
+- Imported but not yet simulated: static friction (only dynamic friction is used), centre of mass and inertia.

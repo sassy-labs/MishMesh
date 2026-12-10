@@ -26,10 +26,10 @@ variant leaves alone.
    (or onto one of its nodes' rows) becomes one of that scene's roots too, and dragged into a
    viewport, one of the shown scene's (`object.drop {"table": "Node", "row", "scene"?}`); glTF
    lets a node be a root of several scenes. Nodes inside others and scenes don't drag.
-4. **Previews carry their kind.** Each preview has its kind's symbol (the outliner's) in a badge
+3. **Previews carry their kind.** Each preview has its kind's symbol (the outliner's) in a badge
    at its upper left, so scenes, nodes and meshes, which can look alike, are told apart in a
    mixed grid. Objects without previews show the symbol alone.
-5. **Variants are mapped per mesh, in a Material Variants section.** Under a mesh's primitives,
+4. **Variants are mapped per mesh, in a Material Variants section.** Under a mesh's primitives,
    the inspector lists every variant of the document, each with a material menu per primitive:
    "Its Own (…)" keeps the primitive's material in that variant, any other choice maps it
    (`variant.map {mesh, primitive, variant, material | null}`, which adds, changes or removes the
@@ -59,3 +59,8 @@ variant leaves alone.
 - Mappings name primitives by position, as glTF does; reordering or deleting primitives can leave
   them pointing at others.
 - Node previews render the node apart from its parents, turned as in the scene.
+
+## Updates, 2026-12-10
+
+- Decisions renumbered 1 to 4 (there was no 3).
+- Each variant also has a remove button (variant.remove).

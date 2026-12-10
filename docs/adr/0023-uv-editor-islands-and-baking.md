@@ -79,3 +79,9 @@ which lays islands out again without overlaps and with less wasted space.
   rotating and scaling islands and unwrapping are later steps.
 - Material variants (`KHR_materials_variants`) that point the mesh at other materials aren't
   rebaked.
+
+## Updates, 2026-12-10
+
+- The UV menu has grown: Smart UV Project… and Cube Projection… (ADR-0040), Bake Ambient Occlusion… and Bake Thickness… (ADR-0028). An old set can be removed by hand with Remove Attribute (ADR-0040); removing it automatically after a rebake is still to come.
+- The checker is labelled Checkerboard.
+- While dragging islands, Shift moves a tenth as far and Ctrl snaps to the grid.

@@ -57,3 +57,10 @@ would be blank or fall back to text. Nothing produced a build someone else could
   first opening it. Windows packages are unsigned too.
 - The first run on a fresh cache builds Qt (most of an hour per platform); later runs reuse it
   unless GitHub evicts the cache after a week unused.
+
+## Updates, 2026-12-10
+
+- The workflow also runs on pull requests and by hand, and a commit message with [package] packages on a branch.
+- The macOS app is ad-hoc signed (codesign --sign -), not unsigned.
+- MISHMESH_BUNDLED_SYMBOLS takes effect with any value.
+- Box Select, Paint Select and Proportional Editing now have stand-in icons too.

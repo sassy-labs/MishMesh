@@ -33,7 +33,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0025](0025-animation-panel-dope-sheet.md) | An animation panel: a dope sheet of the active animation's channels | Accepted | — |
 | [0026](0026-assets-between-documents-and-windows.md) | Assets move between documents as small glTF packages; several windows | Proposed | — |
 | [0027](0027-light-and-camera-values-in-the-viewport.md) | Light and camera values drawn and edited in the viewport | Proposed | — |
-| [0028](0028-baking-ambient-occlusion-and-thickness.md) | Ambient occlusion and thickness baked by CPU ray tracing | Proposed | — |
+| [0028](0028-baking-ambient-occlusion-and-thickness.md) | Ambient occlusion and thickness baked by ray tracing | Proposed | — |
 | [0029](0029-physics-rigid-bodies-and-simulation.md) | Physics: glTF's rigid body extensions as data, simulated with Rapier | Proposed | — |
 | [0030](0030-modelling-brushes-skinning-and-morph-editing.md) | Modelling, brushes, skinning and morph targets on the polygon form | Proposed | — |
 | [0031](0031-viewport-tool-shelf.md) | A tool shelf down the viewport's left side | Proposed | — |
