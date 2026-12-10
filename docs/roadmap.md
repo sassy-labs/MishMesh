@@ -207,6 +207,9 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    passing over KTX2 images and, for JPEG, images with transparency; one image still converts
    from the content browser's context menu.*
 9. **Naming the file** a `.gltf`'s buffer is stored in, when it's stored as a file.
+   *2026-12-10: the asset's Buffer URI, a path inside the `.gltf`'s folder; unset (as
+   files open), the buffer is named after the `.gltf`. Optional text fields (it, an image's
+   URI) can now be typed into when unset, and emptying one unsets it.*
 10. **Marbles Forever** (a Khronos physics asset) didn't work.
    *2026-12-10 (ADR-0061, Proposed): its colliders name meshes (`geometry.mesh`), which
    MishMesh read as nothing; its spiral is a kinematic body moving at its velocity. The marbles

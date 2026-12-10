@@ -947,14 +947,21 @@ QWidget* InspectorView::editor(const QJsonObject& section, const QJsonObject& fi
         });
         return box;
     }
-    if (value.isString() || (value.isNull() && name == QLatin1String("name"))) {
+    // Optional text can be typed in when unset, and emptying it unsets it.
+    const bool optionalText = path.isEmpty() && field[QStringLiteral("text")].toBool();
+    if (value.isString() || (value.isNull() && (name == QLatin1String("name") || optionalText))) {
         auto* edit = new QLineEdit(value.toString(), parent);
         edit->setEnabled(editable);
-        connect(edit, &QLineEdit::editingFinished, this, [this, edit, table, row, column, path] {
+        if (optionalText && name != QLatin1String("name"))
+            edit->setPlaceholderText(tr("none"));
+        connect(edit, &QLineEdit::editingFinished, this, [this, edit, table, row, column, path, optionalText, name] {
             if (!edit->isModified())
                 return;
             edit->setModified(false);
-            setValue(table, row, column, path, edit->text(), false);
+            const QString text = edit->text().trimmed();
+            setValue(table, row, column, path,
+                     text.isEmpty() && optionalText && name != QLatin1String("name") ? QJsonValue() : QJsonValue(edit->text()),
+                     false);
         });
         // A long value shows from its start, not scrolled to the cursor at its end.
         edit->setCursorPosition(0);

@@ -246,6 +246,9 @@ impl Importer<'_> {
                 Some(uri) if uri.starts_with("data:") => BufferStorage::DataUri,
                 _ => BufferStorage::File,
             },
+            // Named after the file it's saved as, so saving a copy beside it never writes over
+            // its buffer.
+            buffer_uri: None,
             extras: extras(&root.asset.extras),
             extensions: extensions(&root.asset.extensions),
             root_extras: extras(&root.extras),

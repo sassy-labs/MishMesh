@@ -67,6 +67,9 @@ pub struct Asset {
     pub extensions_required: Vec<String>,
     /// Where a saved `.gltf` keeps its binary buffer.
     pub buffer_storage: BufferStorage,
+    /// The buffer's file, as a URI relative to the `.gltf` (`scene.bin`, `data/scene.bin`), when
+    /// it's kept in a file; unset, it's named after the `.gltf`.
+    pub buffer_uri: Option<String>,
     pub extras: Extras,
     pub extensions: Extensions,
     /// `extras` and `extensions` of the glTF root object.
@@ -87,6 +90,7 @@ impl Default for Asset {
             extensions_used: Vec::new(),
             extensions_required: Vec::new(),
             buffer_storage: BufferStorage::File,
+            buffer_uri: None,
             extras: None,
             extensions: None,
             root_extras: None,

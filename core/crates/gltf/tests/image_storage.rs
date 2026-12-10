@@ -205,3 +205,47 @@ fn glb_keeps_every_image_in_its_binary_chunk() {
     import(&glb, &mut |uri| Err(format!("no {uri}")), &mut again).unwrap();
     assert_eq!(export_glb(&again), glb);
 }
+
+#[test]
+fn the_buffer_file_can_be_named() {
+    let mut store = document(false);
+    let asset = store.rows::<Asset>().next().unwrap();
+    // Unnamed (as imported), it's named after the `.gltf`.
+    assert_eq!(*store.get(Asset::BUFFER_URI, asset).unwrap(), None);
+    let files = export_gltf(&store, "out.bin");
+    assert_eq!(json(&files.json)["buffers"][0]["uri"], "out.bin");
+
+    let name = |store: &mut Store, uri: &str| {
+        let mut tx = store.begin("Name");
+        tx.set(Asset::BUFFER_URI, asset, Some(uri.to_owned()))
+            .unwrap();
+        tx.commit();
+    };
+    name(&mut store, "data/geometry.bin");
+    let files = export_gltf(&store, "out.bin");
+    assert_eq!(json(&files.json)["buffers"][0]["uri"], "data/geometry.bin");
+    assert_eq!(files.files[0].0, "data/geometry.bin");
+    assert!(files.files.iter().all(|(uri, _)| uri != "out.bin"));
+    // An image file never takes its name.
+    name(&mut store, "textures/loose%20one.png");
+    let files = export_gltf(&store, "out.bin");
+    let root = json(&files.json);
+    assert_eq!(root["buffers"][0]["uri"], "textures/loose%20one.png");
+    assert_ne!(root["images"][1]["uri"], "textures/loose%20one.png");
+
+    // Names that leave the folder, or aren't file names, fall back to the `.gltf`'s.
+    for unsafe_name in [
+        "../escape.bin",
+        "/tmp/x.bin",
+        "https://example.com/x.bin",
+        "  ",
+    ] {
+        name(&mut store, unsafe_name);
+        let files = export_gltf(&store, "out.bin");
+        assert_eq!(
+            json(&files.json)["buffers"][0]["uri"],
+            "out.bin",
+            "{unsafe_name}"
+        );
+    }
+}

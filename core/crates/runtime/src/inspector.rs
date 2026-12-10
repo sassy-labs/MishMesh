@@ -51,8 +51,19 @@ fn reference_target(read: &impl Read, column: &mishmesh_store::ColumnDef) -> Opt
 }
 
 /// Words of a column or table name for people: `base_color_factor` → `Base color factor`,
-/// `MaterialClearcoat` → `Material clearcoat`.
+/// `MaterialClearcoat` → `Material clearcoat`, `buffer_uri` → `Buffer URI`.
 pub(crate) fn label(name: &str) -> String {
+    sentence(name)
+        .split(' ')
+        .map(|word| match word {
+            "uri" | "Uri" => "URI",
+            word => word,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn sentence(name: &str) -> String {
     let mut words = String::new();
     for (i, c) in name.chars().enumerate() {
         if c == '_' {
@@ -325,6 +336,10 @@ fn fields(read: &impl Read, info: &TableInfo<'_>, row: RowRef) -> Vec<Value> {
             field["optional"] = json!(true);
         }
         // Optional references (a primitive's material) can be cleared.
+        // Optional text (an image's URI, the buffer's file name): typed in even when unset.
+        if def.type_name() == std::any::type_name::<Option<String>>() {
+            field["text"] = json!(true);
+        }
         if def.type_name().starts_with("core::option::Option<") {
             field["nullable"] = json!(true);
         }

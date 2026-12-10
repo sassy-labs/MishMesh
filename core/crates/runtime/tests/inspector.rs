@@ -1036,3 +1036,53 @@ fn images_and_the_asset_choose_where_a_gltf_keeps_them() {
         (json!("File"), json!(["File", "DataUri"]))
     );
 }
+
+#[test]
+fn the_buffer_file_is_named_in_the_inspector_and_saved_there() {
+    let mut document = Document::new();
+    document.run("mesh.add_cube", &json!({})).unwrap();
+    let asset = document
+        .store()
+        .rows::<mishmesh_document::Asset>()
+        .next()
+        .unwrap();
+    // Unset, the field is still text to type into; emptying it unsets it again.
+    let field = |document: &Document| {
+        let sections = inspect(document.store(), "Asset", pack(asset));
+        section(&sections, "Asset")["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["column"] == "buffer_uri")
+            .cloned()
+            .unwrap()
+    };
+    let unset = field(&document);
+    assert_eq!(
+        (unset["label"].as_str(), unset["text"].as_bool()),
+        (Some("Buffer URI"), Some(true))
+    );
+    let set = |document: &mut Document, value: serde_json::Value| {
+        document
+            .run(
+                "table.set",
+                &json!({ "table": "Asset", "row": pack(asset), "column": "buffer_uri", "value": value }),
+            )
+            .unwrap();
+    };
+    set(&mut document, json!("data/geometry.bin"));
+    assert_eq!(field(&document)["value"], "data/geometry.bin");
+
+    let folder = std::env::temp_dir().join(format!("mishmesh-buffer-uri-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let path = folder.join("scene.gltf");
+    mishmesh_runtime::files::save(&mut document, &path).unwrap();
+    assert!(folder.join("data/geometry.bin").is_file());
+    assert!(!folder.join("scene.bin").exists());
+    let reopened = mishmesh_runtime::files::open(&path).unwrap();
+    assert_eq!(reopened.store().count::<mishmesh_document::Mesh>(), 1);
+
+    set(&mut document, serde_json::Value::Null);
+    assert!(field(&document)["value"].is_null());
+    std::fs::remove_dir_all(&folder).unwrap();
+}

@@ -52,7 +52,8 @@ pub fn export_glb_with(read: &impl Read, options: &ExportOptions) -> Vec<u8> {
     container::write_glb(&json, &bin)
 }
 
-/// Writes the document as `.gltf` JSON plus one binary buffer named `bin_uri`, or inline when
+/// Writes the document as `.gltf` JSON plus one binary buffer named `bin_uri` (or the asset's
+/// `buffer_uri`), or inline when
 /// the document keeps it that way. Images go where their `storage` says (ADR-0036).
 pub fn export_gltf(read: &impl Read, bin_uri: &str) -> GltfFiles {
     export_gltf_with(read, bin_uri, &ExportOptions::default())
@@ -60,11 +61,15 @@ pub fn export_gltf(read: &impl Read, bin_uri: &str) -> GltfFiles {
 
 /// [`export_gltf`] with options.
 pub fn export_gltf_with(read: &impl Read, bin_uri: &str, options: &ExportOptions) -> GltfFiles {
+    let asset = read.rows::<Asset>().next();
+    // The name the document gives the buffer's file, if it's one inside the `.gltf`'s folder.
+    let named = asset
+        .and_then(|asset| read.get(Asset::BUFFER_URI, asset).ok().cloned().flatten())
+        .map(|uri| uri.trim().to_owned())
+        .filter(|uri| safe_relative_uri(uri));
+    let bin_uri = named.as_deref().unwrap_or(bin_uri);
     let (mut root, bin, mut files) = Exporter::new(read, true, options).run(Some(bin_uri));
-    let inline = read
-        .rows::<Asset>()
-        .next()
-        .and_then(|asset| read.get(Asset::BUFFER_STORAGE, asset).ok().copied())
+    let inline = asset.and_then(|asset| read.get(Asset::BUFFER_STORAGE, asset).ok().copied())
         == Some(BufferStorage::DataUri);
     if inline {
         if let Some(buffer) = root.buffers.first_mut() {
