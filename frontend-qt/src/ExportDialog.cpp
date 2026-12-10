@@ -73,10 +73,18 @@ ExportDialog::ExportDialog(const mishmesh::ExportSettings& settings, bool hasSel
                               "shades them the same. Vertices are split at UV seams; the copy "
                               "opens without MishMesh's editable polygons."));
 
+    // GLBv3 is the glTF 2.1 draft's container (ADR-0062): few viewers read it yet.
+    m_glbV3 = new QCheckBox(tr("GLB version 3 (glTF 2.1 draft)"));
+    m_glbV3->setChecked(settings.glb_v3);
+    m_glbV3->setToolTip(tr("Writes a .glb in the 64-bit container of the glTF 2.1 draft. "
+                           "Viewers that only read glTF 2.0 can't open it. .gltf files "
+                           "ignore this."));
+
     auto* form = new QFormLayout;
     form->addRow(QString(), m_selectionOnly);
     form->addRow(tr("Compression"), m_compression);
     form->addRow(QString(), m_tangents);
+    form->addRow(QString(), m_glbV3);
 
     m_textures = new QComboBox;
     m_textures->addItem(tr("As Saved"), static_cast<int>(mishmesh::ExportTextures::Keep));
@@ -125,6 +133,7 @@ mishmesh::ExportSettings ExportDialog::settings() const
     settings.quantize = m_quantize->isChecked();
     settings.selection_only = m_selectionOnly->isChecked();
     settings.tangents = m_tangents->isChecked();
+    settings.glb_v3 = m_glbV3->isChecked();
     settings.position_bits = static_cast<uint8_t>(m_position->value());
     settings.normal_bits = static_cast<uint8_t>(m_normal->value());
     settings.texcoord_bits = static_cast<uint8_t>(m_texcoord->value());

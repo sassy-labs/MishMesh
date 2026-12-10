@@ -1,4 +1,5 @@
-//! glTF 2.0 import and export (`.gltf`, `.glb`, data URIs).
+//! glTF 2.0 import and export (`.gltf`, `.glb`, data URIs), plus part of the glTF 2.1 draft:
+//! GLBv3 containers, buffers in named chunks and external assets (ADR-0062).
 //!
 //! Import decodes accessors into typed columns and keeps encoding hints; export re-encodes the
 //! primitive form. The goal is semantic round-trips of untouched data, not byte-identical files.
@@ -50,7 +51,7 @@ use std::fmt;
 pub use accessor::accessor_bytes;
 pub use compress::{Compression, Quantization};
 /// Base64 as `data:` URIs use it, for bindings that pass bytes as text.
-pub use container::{base64_decode, base64_encode, percent_decode};
+pub use container::{GlbVersion, base64_decode, base64_encode, percent_decode};
 pub use export::{
     ExportOptions, GENERATOR, GltfFiles, export_glb, export_glb_with, export_gltf,
     export_gltf_embedded, export_gltf_with, safe_relative_uri,

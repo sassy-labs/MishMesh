@@ -28,26 +28,70 @@ pub struct Imported {
 
 /// Loads a `.gltf` or `.glb` file into an empty document, as one undoable transaction.
 ///
-/// `resolve` returns the bytes of external files (buffers, images) by their relative URI; this
-/// crate never touches the file system, so it also works on WASM.
+/// `resolve` returns the bytes of external files (buffers, images, external glTF assets) by their
+/// relative URI; this crate never touches the file system, so it also works on WASM.
+///
+/// glTF 2.1 files (the Khronos draft, ADR-0062) load too: GLBv3 containers, buffers in named
+/// chunks, and external assets, whose default scenes become children of the nodes that include
+/// them.
 pub fn import(
     bytes: &[u8],
     resolve: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
     store: &mut Store,
 ) -> Result<Imported, ImportError> {
-    let (json, bin) = if container::is_glb(bytes) {
-        container::read_glb(bytes)?
-    } else {
-        (bytes, None)
-    };
-    let mut root: json::Root = serde_json::from_slice(json)?;
+    let (root, glb) = parse(bytes)?;
+
+    mishmesh_document::register(store);
+    if store.count::<Asset>() > 0 {
+        return Err(ImportError::DocumentNotEmpty);
+    }
+
+    let Loaded {
+        root,
+        buffers,
+        images,
+        octahedral,
+    } = load(root, glb.as_ref(), resolve)?;
+    // Extensions' tables (ADR-0015) are defined before the transaction that fills them.
+    let saved = root
+        .extensions
+        .as_ref()
+        .and_then(|e| e.get(crate::TABLES))
+        .map(|tables| crate::tables::define(store, tables))
+        .unwrap_or_default();
+
+    let mut tx = store.begin("Import glTF");
+    let imported = Importer::new(&root, &buffers, &octahedral).run(&mut tx, images)?;
+    attach_external_assets(
+        &mut tx,
+        &root,
+        &buffers,
+        &imported.nodes,
+        resolve,
+        &mut Vec::new(),
+        "",
+    )?;
+    crate::khr::import_xmp(&mut tx);
+    crate::pointer::import(&mut tx);
+    crate::tables::insert(&mut tx, &saved);
+    tx.commit();
+    Ok(imported)
+}
+
+/// The glTF JSON of a `.gltf` or `.glb` file, checked for what MishMesh can load.
+fn parse(bytes: &[u8]) -> Result<(json::Root, Option<container::Glb<'_>>), ImportError> {
+    let glb = container::is_glb(bytes)
+        .then(|| container::read_glb(bytes))
+        .transpose()?;
+    let root: json::Root = serde_json::from_slice(glb.as_ref().map_or(bytes, |glb| glb.json))?;
 
     let version = &root.asset.version;
     if !version.starts_with("2.") {
         return Err(ImportError::UnsupportedVersion(version.clone()));
     }
+    // A minimum version is a version MishMesh must implement: 2.1 is the draft (ADR-0062).
     if let Some(min) = &root.asset.min_version {
-        if min != "2.0" {
+        if !matches!(min.as_str(), "2.0" | "2.1") {
             return Err(ImportError::UnsupportedVersion(min.clone()));
         }
     }
@@ -64,62 +108,253 @@ pub fn import(
     if !unsupported.is_empty() {
         return Err(ImportError::UnsupportedExtensions(unsupported));
     }
+    Ok((root, glb))
+}
 
-    mishmesh_document::register(store);
-    if store.count::<Asset>() > 0 {
-        return Err(ImportError::DocumentNotEmpty);
-    }
+/// A glTF file's JSON with its buffers and images loaded.
+struct Loaded {
+    root: json::Root,
+    buffers: Vec<Vec<u8>>,
+    images: Vec<Image>,
+    octahedral: Vec<u32>,
+}
 
-    let mut buffers = load_buffers(&root, bin, resolve)?;
+fn load(
+    mut root: json::Root,
+    glb: Option<&container::Glb<'_>>,
+    resolve: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<Loaded, ImportError> {
+    let mut buffers = load_buffers(&root, glb, resolve)?;
     let octahedral = compression::decode_meshopt_views(&mut root, &mut buffers)?;
     let images = load_images(&root, &buffers, resolve)?;
-    // Extensions' tables (ADR-0015) are defined before the transaction that fills them.
-    let saved = root
-        .extensions
-        .as_ref()
-        .and_then(|e| e.get(crate::TABLES))
-        .map(|tables| crate::tables::define(store, tables))
-        .unwrap_or_default();
+    Ok(Loaded {
+        root,
+        buffers,
+        images,
+        octahedral,
+    })
+}
 
-    let mut tx = store.begin("Import glTF");
-    let imported = Importer {
-        root: &root,
-        buffers: &buffers,
-        accessors: vec![None; root.accessors.len()],
-        float_accessors: vec![None; root.accessors.len()],
-        octahedral: &octahedral,
+/// How deep external assets may nest: deeper is taken for a cycle MishMesh couldn't name.
+const MAX_EXTERNAL_DEPTH: usize = 16;
+
+/// glTF 2.1 (draft): each node's external asset, loaded in the same transaction as copies of its
+/// default scene's root nodes under the node, after its own children. A node per reference gets
+/// its own copy, as the spec asks.
+///
+/// `chain` holds the files being expanded, as paths relative to the opened file, to refuse
+/// cycles; `base` is the folder of the file whose nodes these are, relative to the same.
+fn attach_external_assets(
+    tx: &mut Transaction<'_>,
+    root: &json::Root,
+    buffers: &[Vec<u8>],
+    nodes: &[Handle<Node>],
+    resolve: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+    chain: &mut Vec<String>,
+    base: &str,
+) -> Result<(), ImportError> {
+    for (index, node) in root.nodes.iter().enumerate() {
+        let Some(asset) = node.external_asset else {
+            continue;
+        };
+        let external = root
+            .external_assets
+            .get(asset as usize)
+            .ok_or_else(|| ImportError::Invalid(format!("external asset {asset} doesn't exist")))?;
+        let file = root
+            .files
+            .get(external.file as usize)
+            .ok_or_else(|| ImportError::Invalid(format!("file {} doesn't exist", external.file)))?;
+        if !matches!(
+            file.mime_type.as_str(),
+            "model/gltf-binary" | "model/gltf+json"
+        ) {
+            return Err(ImportError::Invalid(format!(
+                "external asset {asset} is a {}, not a glTF file",
+                file.mime_type
+            )));
+        }
+        // An external file's own relative URIs start from its folder; an embedded one's from
+        // its parent's (the spec's implementation note).
+        let folder = match &file.uri {
+            Some(uri) if is_relative(uri) => uri.rfind('/').map_or("", |i| &uri[..=i]),
+            _ => "",
+        };
+        let path = file
+            .uri
+            .as_deref()
+            .filter(|uri| !uri.starts_with("data:"))
+            .map(|uri| normalize(&format!("{base}{uri}")));
+        if let Some(path) = &path {
+            if chain.contains(path) {
+                return Err(ImportError::Invalid(format!(
+                    "external assets form a cycle through {path}"
+                )));
+            }
+        }
+        if chain.len() >= MAX_EXTERNAL_DEPTH {
+            return Err(ImportError::Invalid(
+                "external assets nest too deep (a cycle?)".into(),
+            ));
+        }
+        let bytes = file_bytes(root, buffers, external.file, resolve)?;
+        // Aliases redirect URIs inside the file to files of this one; they aren't inherited.
+        let aliases = file
+            .aliases
+            .iter()
+            .map(|alias| {
+                Ok((
+                    alias.alias.clone(),
+                    file_bytes(root, buffers, alias.file, resolve)?,
+                ))
+            })
+            .collect::<Result<std::collections::HashMap<_, _>, ImportError>>()?;
+        let mut nested = |uri: &str| match aliases.get(uri) {
+            Some(bytes) => Ok(bytes.clone()),
+            None if is_relative(uri) => resolve(&format!("{folder}{uri}")),
+            None => resolve(uri),
+        };
+
+        let context = |error: ImportError| match error {
+            ImportError::Invalid(reason) => {
+                ImportError::Invalid(format!("external asset {asset}: {reason}"))
+            }
+            other => other,
+        };
+        let (child, glb) = parse(&bytes).map_err(context)?;
+        // An asset without a default scene is valid, but has nothing to include.
+        let Some(scene) = child.scene else {
+            continue;
+        };
+        let Loaded {
+            root: child,
+            buffers: child_buffers,
+            images,
+            octahedral,
+        } = load(child, glb.as_ref(), &mut nested).map_err(context)?;
+        let scene = child
+            .scenes
+            .get(scene as usize)
+            .ok_or_else(|| context(ImportError::Invalid(format!("scene {scene} doesn't exist"))))?;
+        let content = Importer::new(&child, &child_buffers, &octahedral)
+            .content(tx, images)
+            .map_err(context)?;
+        let orders = order_keys().skip(node.children.len());
+        for (&root_node, order) in scene.nodes.iter().zip(orders) {
+            let root_node = lookup(&content.nodes, Some(root_node), "node")
+                .map_err(context)?
+                .expect("an index was given");
+            tx.set(Node::PARENT, root_node, Some(nodes[index]))
+                .expect("node is live");
+            tx.set(Node::ORDER, root_node, order).expect("node is live");
+        }
+
+        let child_base = format!("{base}{folder}");
+        chain.push(path.unwrap_or_else(|| format!("{child_base}#{index}")));
+        attach_external_assets(
+            tx,
+            &child,
+            &child_buffers,
+            &content.nodes,
+            &mut nested,
+            chain,
+            &child_base,
+        )?;
+        chain.pop();
     }
-    .run(&mut tx, images)?;
-    crate::khr::import_xmp(&mut tx);
-    crate::pointer::import(&mut tx);
-    crate::tables::insert(&mut tx, &saved);
-    tx.commit();
-    Ok(imported)
+    Ok(())
+}
+
+/// The bytes of an entry of the `files` array: external, a data URI or a buffer view.
+fn file_bytes(
+    root: &json::Root,
+    buffers: &[Vec<u8>],
+    index: u32,
+    resolve: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, ImportError> {
+    let file = root
+        .files
+        .get(index as usize)
+        .ok_or_else(|| ImportError::Invalid(format!("file {index} doesn't exist")))?;
+    match (&file.uri, file.buffer_view) {
+        (_, Some(view)) => buffer_view_bytes(root, buffers, view).map(<[u8]>::to_vec),
+        (Some(uri), None) => Ok(load_uri(uri, resolve)?.1),
+        (None, None) => Err(ImportError::Invalid(format!(
+            "file {index} has neither uri nor bufferView"
+        ))),
+    }
+}
+
+fn buffer_view_bytes<'a>(
+    root: &json::Root,
+    buffers: &'a [Vec<u8>],
+    view: u32,
+) -> Result<&'a [u8], ImportError> {
+    let view = root
+        .buffer_views
+        .get(view as usize)
+        .ok_or_else(|| ImportError::Invalid(format!("buffer view {view} doesn't exist")))?;
+    buffers
+        .get(view.buffer as usize)
+        .and_then(|b| b.get(view.byte_offset..view.byte_offset.checked_add(view.byte_length)?))
+        .ok_or_else(|| ImportError::Invalid("buffer view out of range".into()))
+}
+
+/// Whether a URI is a relative path, to be resolved against a folder.
+fn is_relative(uri: &str) -> bool {
+    !uri.starts_with('/') && !uri.starts_with("data:") && !uri.contains("://")
+}
+
+/// A relative path with `.` and `x/..` segments removed, to compare files for cycles.
+fn normalize(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "." | "" => {}
+            ".." if parts.last().is_some_and(|last| *last != "..") => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 fn load_buffers(
     root: &json::Root,
-    bin: Option<&[u8]>,
+    glb: Option<&container::Glb<'_>>,
     resolve: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<Vec<u8>>, ImportError> {
+    let bin = glb.and_then(|glb| glb.bin);
     root.buffers
         .iter()
         .enumerate()
         .map(|(index, buffer)| {
-            let mut data = match &buffer.uri {
+            let mut data = match (&buffer.uri, buffer.chunk) {
+                // glTF 2.1: a GLB chunk named by index, of any type.
+                (_, Some(chunk)) => glb
+                    .ok_or_else(|| {
+                        ImportError::Invalid(format!(
+                            "buffer {index} names a GLB chunk, but the file isn't a GLB"
+                        ))
+                    })?
+                    .chunk(chunk)?
+                    .to_vec(),
                 // A placeholder for compressed views, which decode into buffers of their own.
-                None if compression::is_fallback(buffer) && !(index == 0 && bin.is_some()) => {
+                (None, None)
+                    if compression::is_fallback(buffer) && !(index == 0 && bin.is_some()) =>
+                {
                     return Ok(Vec::new());
                 }
-                None if index == 0 => bin
+                (None, None) if index == 0 => bin
                     .ok_or_else(|| {
                         ImportError::Invalid("buffer 0 has no URI and no GLB binary chunk".into())
                     })?
                     .to_vec(),
-                None => {
+                (None, None) => {
                     return Err(ImportError::Invalid(format!("buffer {index} has no URI")));
                 }
-                Some(uri) => load_uri(uri, resolve)?.1,
+                (Some(uri), None) => load_uri(uri, resolve)?.1,
             };
             if data.len() < buffer.byte_length {
                 return Err(ImportError::Invalid(format!(
@@ -165,18 +400,11 @@ fn load_images(
                 _ => ImageStorage::Buffer,
             };
             let (mime, uri, data) = match (&image.buffer_view, &image.uri) {
-                (Some(view), _) => {
-                    let view = root.buffer_views.get(*view as usize).ok_or_else(|| {
-                        ImportError::Invalid(format!("buffer view {view} doesn't exist"))
-                    })?;
-                    let bytes = buffers
-                        .get(view.buffer as usize)
-                        .and_then(|b| b.get(view.byte_offset..view.byte_offset + view.byte_length))
-                        .ok_or_else(|| {
-                            ImportError::Invalid("image buffer view out of range".into())
-                        })?;
-                    (None, None, bytes.to_vec())
-                }
+                (Some(view), _) => (
+                    None,
+                    None,
+                    buffer_view_bytes(root, buffers, *view)?.to_vec(),
+                ),
                 (None, Some(uri)) => {
                     let (mime, bytes) = load_uri(uri, resolve)?;
                     let external = (!uri.starts_with("data:")).then(|| uri.clone());
@@ -225,7 +453,24 @@ struct Importer<'a> {
     octahedral: &'a [u32],
 }
 
-impl Importer<'_> {
+/// What [`Importer::content`] created, by glTF index.
+struct Content {
+    nodes: Vec<Handle<Node>>,
+    meshes: Vec<Handle<Mesh>>,
+    materials: Vec<Handle<Material>>,
+}
+
+impl<'a> Importer<'a> {
+    fn new(root: &'a json::Root, buffers: &'a [Vec<u8>], octahedral: &'a [u32]) -> Self {
+        Self {
+            root,
+            buffers,
+            accessors: vec![None; root.accessors.len()],
+            float_accessors: vec![None; root.accessors.len()],
+            octahedral,
+        }
+    }
+
     fn run(
         mut self,
         tx: &mut Transaction<'_>,
@@ -269,7 +514,48 @@ impl Importer<'_> {
                 .filter(|fps| fps.is_finite() && *fps > 0.0)
                 .map_or(30.0, |fps| fps as f32),
         });
+        let Content {
+            nodes,
+            meshes,
+            materials,
+        } = self.content(tx, images)?;
 
+        let mut scenes = Vec::with_capacity(root.scenes.len());
+        for scene in &root.scenes {
+            let handle = tx.insert_row(Scene {
+                name: scene.name.clone(),
+                extras: extras(&scene.extras),
+                extensions: extensions(&scene.extensions),
+            });
+            for (&node, order) in scene.nodes.iter().zip(order_keys()) {
+                tx.insert_row(SceneRoot {
+                    scene: Some(handle),
+                    node: lookup(&nodes, Some(node), "node")?,
+                    order,
+                });
+            }
+            scenes.push(handle);
+        }
+        if let Some(scene) = lookup(&scenes, root.scene, "scene")? {
+            tx.set(Asset::DEFAULT_SCENE, asset, Some(scene))
+                .expect("asset is live");
+        }
+        Ok(Imported {
+            asset,
+            scenes,
+            nodes,
+            meshes,
+            materials,
+        })
+    }
+
+    /// Everything but the asset and scenes, which an external asset doesn't bring.
+    fn content(
+        &mut self,
+        tx: &mut Transaction<'_>,
+        images: Vec<Image>,
+    ) -> Result<Content, ImportError> {
+        let root = self.root;
         let samplers: Vec<_> = root
             .samplers
             .iter()
@@ -511,32 +797,8 @@ impl Importer<'_> {
 
         let nodes = self.nodes(tx, &meshes, &cameras, &lights)?;
         self.skins(tx, &nodes)?;
-
-        let mut scenes = Vec::with_capacity(root.scenes.len());
-        for scene in &root.scenes {
-            let handle = tx.insert_row(Scene {
-                name: scene.name.clone(),
-                extras: extras(&scene.extras),
-                extensions: extensions(&scene.extensions),
-            });
-            for (&node, order) in scene.nodes.iter().zip(order_keys()) {
-                tx.insert_row(SceneRoot {
-                    scene: Some(handle),
-                    node: lookup(&nodes, Some(node), "node")?,
-                    order,
-                });
-            }
-            scenes.push(handle);
-        }
-        if let Some(scene) = lookup(&scenes, root.scene, "scene")? {
-            tx.set(Asset::DEFAULT_SCENE, asset, Some(scene))
-                .expect("asset is live");
-        }
-
         self.animations(tx, &nodes)?;
-        Ok(Imported {
-            asset,
-            scenes,
+        Ok(Content {
             nodes,
             meshes,
             materials,
@@ -811,7 +1073,10 @@ impl Importer<'_> {
                 crate::khr::take(&mut node_extensions, name)
                     .map(|value| value.get(key).and_then(Value::as_bool).unwrap_or(true))
             };
-            let visible = flag(crate::khr::NODE_VISIBILITY, "visible");
+            // glTF 2.1 (draft) promotes `visible` to the node itself; it wins over the extension.
+            let visible = node
+                .visible
+                .or(flag(crate::khr::NODE_VISIBILITY, "visible"));
             let selectable = flag(crate::khr::NODE_SELECTABILITY, "selectable");
             let hoverable = flag(crate::khr::NODE_HOVERABILITY, "hoverable");
             let handle = tx.insert_row(Node {

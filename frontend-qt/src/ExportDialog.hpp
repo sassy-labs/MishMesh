@@ -29,6 +29,7 @@ private:
     QLabel* m_description;
     QCheckBox* m_quantize;
     QCheckBox* m_tangents;
+    QCheckBox* m_glbV3;
     QSpinBox* m_position;
     QSpinBox* m_normal;
     QSpinBox* m_texcoord;

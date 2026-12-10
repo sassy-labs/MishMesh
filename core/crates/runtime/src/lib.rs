@@ -73,8 +73,8 @@ pub use command::{
 pub use document::{Changes, Document, LastOperation};
 /// Export options (ADR-0018), for File → Export….
 pub use mishmesh_gltf::{
-    Compression, ExportOptions, ExtensionUse, Ktx2Mode, Quantization, TextureCompression,
-    extensions_in_use,
+    Compression, ExportOptions, ExtensionUse, GlbVersion, Ktx2Mode, Quantization,
+    TextureCompression, extensions_in_use,
 };
 pub use selection::SelectMode;
 pub use session::{OutlinerKind, OutlinerRow, SelectedNode};

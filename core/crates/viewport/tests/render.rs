@@ -250,8 +250,20 @@ fn skinning_and_morph_targets_move_vertices() {
 /// The checker quad with `material` in place of its own, and a 2 × 1 texture whose left texel is
 /// red and right one green, sampled nearest.
 fn halves_quad(material: serde_json::Value) -> Store {
+    halves_quad_on(material, 0)
+}
+
+/// [`halves_quad`] with its UVs as `TEXCOORD_<set>`, and no lower sets.
+fn halves_quad_on(material: serde_json::Value, set: u32) -> Store {
     let mut json: serde_json::Value = serde_json::from_str(CHECKER_QUAD).unwrap();
     json["materials"] = serde_json::json!([material]);
+    let attributes = &mut json["meshes"][0]["primitives"][0]["attributes"];
+    let uvs = attributes
+        .as_object_mut()
+        .unwrap()
+        .remove("TEXCOORD_0")
+        .unwrap();
+    attributes[format!("TEXCOORD_{set}")] = uvs;
     json["samplers"] = serde_json::json!([{ "magFilter": 9728, "minFilter": 9728 }]);
     json["textures"] = serde_json::json!([{ "source": 0, "sampler": 0 }]);
     let mut store = Store::new();
@@ -282,6 +294,31 @@ fn front() -> OrbitCamera {
         pitch: 0.0,
         distance: 4.0,
         ..OrbitCamera::default()
+    }
+}
+
+#[test]
+fn textures_read_higher_uv_sets_without_lower_ones() {
+    // glTF 2.1 lets a primitive have TEXCOORD_3 alone; textures reading it show.
+    let Some(gpu) = gpu() else { return };
+    for set in [1, 2, 3] {
+        let store = halves_quad_on(
+            serde_json::json!({ "pbrMetallicRoughness": {
+                "baseColorTexture": { "index": 0, "texCoord": set },
+                "metallicFactor": 0
+            } }),
+            set,
+        );
+        let image = gpu.render_image(&store, &front(), 64, 64);
+        let (left, right) = (pixel(&image, 64, 24, 32), pixel(&image, 64, 40, 32));
+        assert!(
+            u16::from(left[0]) > 3 * u16::from(left[1]),
+            "TEXCOORD_{set}: red on the left: {left:?}"
+        );
+        assert!(
+            u16::from(right[1]) > 3 * u16::from(right[0]),
+            "TEXCOORD_{set}: green on the right: {right:?}"
+        );
     }
 }
 

@@ -46,6 +46,12 @@ pub struct Root {
     pub skins: Vec<Skin>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub textures: Vec<Texture>,
+    /// glTF 2.1 (draft): files other objects refer to by index (ADR-0062).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<File>,
+    /// glTF 2.1 (draft): other glTF assets that nodes include.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub external_assets: Vec<ExternalAsset>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extensions: Extensions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,6 +79,9 @@ pub struct Asset {
 pub struct Buffer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
+    /// glTF 2.1 (draft): the GLB chunk holding the data, by index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunk: Option<u32>,
     pub byte_length: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -372,6 +381,53 @@ pub struct Node {
     pub translation: Option<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weights: Option<Vec<f32>>,
+    /// glTF 2.1 (draft): whether the node and its descendants show; `KHR_node_visibility`'s
+    /// `visible`, promoted to the core.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    /// glTF 2.1 (draft): the external asset whose default scene this node includes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_asset: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Extensions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extras: Extras,
+}
+
+/// glTF 2.1 (draft): a file, external (`uri`) or in a buffer view, with its media type.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct File {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buffer_view: Option<u32>,
+    pub mime_type: String,
+    /// For glTF files: URIs inside the file that load another file of this asset instead.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<Alias>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Extensions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extras: Extras,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Alias {
+    pub alias: String,
+    pub file: u32,
+}
+
+/// glTF 2.1 (draft): another glTF asset, by its file.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExternalAsset {
+    pub file: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

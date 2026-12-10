@@ -7,6 +7,7 @@ mod conformance;
 mod editable_mesh;
 mod export_compression;
 mod extension_tables;
+mod gltf21;
 mod image_storage;
 mod khr;
 mod ktx2_export;

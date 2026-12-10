@@ -300,6 +300,24 @@ pub fn material_textures(
         "Diffuse Transmission Color" diffuse_transmission_color_texture);
 }
 
+/// The two UV sets a renderer with two UV inputs gives `material`: TEXCOORD_0 and _1, unless its
+/// textures read higher sets (which glTF 2.1 lets a primitive have without the lower ones). Each
+/// higher set takes an input whose set no texture reads, the second first. A material reading
+/// more than two sets reads input 0 for those left over.
+pub fn renderer_uv_sets(read: &impl mishmesh_store::Read, material: Handle<Material>) -> [u32; 2] {
+    let mut used = std::collections::BTreeSet::new();
+    material_textures(read, material, |_, reference| {
+        used.insert(texture_set(reference));
+    });
+    let mut sets = [0, 1];
+    for &set in used.iter().filter(|&&set| set >= 2) {
+        if let Some(input) = [1, 0].into_iter().find(|&i| !used.contains(&sets[i])) {
+            sets[input] = set;
+        }
+    }
+    sets
+}
+
 /// The UV set a texture reference reads: its `KHR_texture_transform` override, else its own.
 pub fn texture_set(reference: &TextureRef) -> u32 {
     reference

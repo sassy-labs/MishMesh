@@ -231,3 +231,21 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);
 ACES tone mapping, exposure and background colour in the viewport; USDZ export; a validation
 panel, which needs a validator of our own (the Khronos one only runs in tests).
+
+## glTF 2.1 (draft), 2026-12-11
+
+glTF 2.1 is a Khronos draft, not ratified (ADR-0062).
+
+1. **GLBv3 and buffers in named chunks**: open, and write from File → Export… as an option.
+   *2026-12-11: done; Save keeps writing GLBv2.*
+2. **External assets**, with `files` and aliases: open, merged into the document as copies under
+   the nodes that include them.
+   *2026-12-11: done; saving writes one self-contained 2.0 file.*
+   Textures reading UV sets above 1, which 2.1 allows without the lower ones, show in the
+   viewport. *2026-12-11: done.*
+   A node's `visible: false` hides it and what it includes; it saves as `KHR_node_visibility`.
+   *2026-12-11: done.*
+3. **The rest of the draft**: 64-bit and 16-bit accessor types, animating `visible`, unique IDs,
+   shapes and bounding volumes, thumbnails, promoted extensions, and the emissive rule for
+   `minVersion` 2.1. Follows once 2.1 is ratified, or sooner if a file needs one.
+4. **External assets kept as links**, written back on save rather than merged.

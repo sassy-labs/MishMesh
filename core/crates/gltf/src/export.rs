@@ -16,6 +16,7 @@ use mishmesh_store::{Handle, Read, Row, RowRef, Table};
 use serde_json::{Map, Value};
 
 use crate::compress::Compression;
+use crate::container::GlbVersion;
 use crate::ktx2::{ImageEncoding, Ktx2Mode, TextureCompression};
 use crate::{EDITABLE_MESH, accessor, container, json};
 
@@ -37,6 +38,9 @@ pub struct ExportOptions {
     /// Write MikkTSpace `TANGENT`s for triangle primitives whose material uses a tangent frame
     /// but that have none (ADR-0034). Vertices split where tangents differ.
     pub tangents: bool,
+    /// The `.glb` container version: GLBv3 is the glTF 2.1 draft's (ADR-0062). `.gltf` files
+    /// ignore it.
+    pub glb: GlbVersion,
 }
 
 /// Writes the document as a self-contained `.glb`: every image goes in its binary chunk, whatever
@@ -49,7 +53,7 @@ pub fn export_glb(read: &impl Read) -> Vec<u8> {
 pub fn export_glb_with(read: &impl Read, options: &ExportOptions) -> Vec<u8> {
     let (root, bin, _) = Exporter::new(read, false, options).run(None);
     let json = serde_json::to_vec(&root).expect("glTF JSON serializes");
-    container::write_glb(&json, &bin)
+    container::write_glb(&json, &bin, options.glb)
 }
 
 /// Writes the document as `.gltf` JSON plus one binary buffer named `bin_uri` (or the asset's
@@ -251,7 +255,9 @@ impl<'r, R: Read> Exporter<'r, R> {
             // This file is MishMesh's output; the imported generator stays on the Asset row.
             generator: Some(GENERATOR.to_owned()),
             version: "2.0".to_owned(),
-            min_version: asset.min_version.clone(),
+            // What MishMesh writes is glTF 2.0: a 2.1 file's external assets were merged on
+            // open, and its 2.1-only meanings aren't kept (ADR-0062).
+            min_version: asset.min_version.clone().filter(|min| min == "2.0"),
             extensions: json_extensions(&asset.extensions),
             extras: json_extras(&asset.extras),
         };
@@ -758,6 +764,8 @@ impl<'r, R: Read> Exporter<'r, R> {
                 scale: (!as_matrix && n.scale != [1.0; 3]).then_some(n.scale),
                 translation: (!as_matrix && n.translation != [0.0; 3]).then_some(n.translation),
                 weights: n.weights.as_deref().cloned(),
+                visible: None,
+                external_asset: None,
                 name: n.name,
                 extensions,
                 extras: json_extras(&n.extras),

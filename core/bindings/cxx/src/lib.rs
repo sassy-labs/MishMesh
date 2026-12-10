@@ -81,6 +81,8 @@ mod ffi {
         /// Write MikkTSpace tangents where materials need them and primitives have none
         /// (ADR-0034).
         tangents: bool,
+        /// Write `.glb` files as GLBv3, the glTF 2.1 draft's container (ADR-0062).
+        glb_v3: bool,
         quantize: bool,
         /// Only the selected nodes, with what they need (ADR-0048).
         selection_only: bool,
@@ -1402,6 +1404,7 @@ fn default_export_settings() -> ffi::ExportSettings {
         textures: ffi::ExportTextures::Keep,
         texture_fallback: false,
         tangents: false,
+        glb_v3: false,
         quantize: true,
         selection_only: false,
         position_bits: q.position,
@@ -1419,7 +1422,7 @@ impl Document {
 
     fn export_to(&self, path: &str, settings: &ffi::ExportSettings) -> Result<(), String> {
         use mishmesh_runtime::{
-            Compression, ExportOptions, Ktx2Mode, Quantization, TextureCompression,
+            Compression, ExportOptions, GlbVersion, Ktx2Mode, Quantization, TextureCompression,
         };
         let quantization = Quantization {
             position: settings.position_bits,
@@ -1449,6 +1452,11 @@ impl Document {
             compression,
             textures,
             tangents: settings.tangents,
+            glb: if settings.glb_v3 {
+                GlbVersion::V3
+            } else {
+                GlbVersion::V2
+            },
         };
         let path = std::path::Path::new(path);
         if settings.selection_only {

@@ -311,6 +311,7 @@ impl PyDocument {
                 compression,
                 textures,
                 tangents,
+                ..Default::default()
             },
         )
         .map_err(PyOSError::new_err)

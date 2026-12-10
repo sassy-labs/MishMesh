@@ -203,7 +203,7 @@ struct GpuMesh {
 
 /// Attributes, indices, morph targets, mode, and the UV set tangents are generated from
 /// (`u32::MAX`: none).
-type MeshKey = (usize, usize, usize, PrimitiveMode, u32);
+type MeshKey = (usize, usize, usize, PrimitiveMode, u32, [u32; 2]);
 
 struct GpuTexture {
     view: wgpu::TextureView,
@@ -863,8 +863,14 @@ impl Resources {
 
     /// The cached GPU mesh for a primitive, uploading it if needed. `None` without positions.
     /// `tangent_set` is the UV set to generate MikkTSpace tangents from when the primitive has
-    /// none and its material needs a tangent frame.
-    fn mesh(&mut self, primitive: &Primitive, tangent_set: Option<u32>) -> Option<MeshKey> {
+    /// none and its material needs a tangent frame. `uv_sets` are the UV sets that feed the two UV
+    /// inputs (`renderer_uv_sets`).
+    fn mesh(
+        &mut self,
+        primitive: &Primitive,
+        tangent_set: Option<u32>,
+        uv_sets: [u32; 2],
+    ) -> Option<MeshKey> {
         let key = (
             Arc::as_ptr(&primitive.attributes) as usize,
             primitive
@@ -874,6 +880,7 @@ impl Resources {
             Arc::as_ptr(&primitive.targets) as usize,
             primitive.mode,
             tangent_set.unwrap_or(u32::MAX),
+            uv_sets,
         );
         if let Some(mesh) = self.meshes.get_mut(&key) {
             mesh.used = true;
@@ -898,8 +905,8 @@ impl Resources {
         };
         let (normals, uv0, uv1, colors, joints, weights) = (
             attribute("NORMAL"),
-            attribute("TEXCOORD_0"),
-            attribute("TEXCOORD_1"),
+            attribute(&format!("TEXCOORD_{}", uv_sets[0])),
+            attribute(&format!("TEXCOORD_{}", uv_sets[1])),
             attribute("COLOR_0"),
             attribute("JOINTS_0"),
             attribute("WEIGHTS_0"),
@@ -1086,10 +1093,13 @@ impl Resources {
             }
         }
         let sampler_index = |key: &SamplerKey| samplers.iter().position(|k| k == key).unwrap_or(0);
-        // A transform's texCoord overrides the reference's own UV set.
+        // A transform's texCoord overrides the reference's own UV set; the shader picks the UV
+        // input the mesh fed that set into.
+        let inputs = handle.map_or([0, 1], |h| mishmesh_document::renderer_uv_sets(read, h));
         let uv_set = |t: &Option<mishmesh_document::TextureRef>| {
             t.as_ref().map_or(0, |t| {
-                t.transform.and_then(|x| x.tex_coord).unwrap_or(t.tex_coord)
+                let set = mishmesh_document::texture_set(t);
+                inputs.iter().position(|&input| input == set).unwrap_or(0) as u32
             })
         };
         let uniform = MaterialUniform {
@@ -1767,7 +1777,11 @@ impl Renderer {
                 .primitive
                 .material
                 .and_then(|m| mishmesh_document::tangent_set(read, m));
-            let Some(mesh) = res.mesh(&item.primitive, tangent_set) else {
+            let uv_sets = item
+                .primitive
+                .material
+                .map_or([0, 1], |m| mishmesh_document::renderer_uv_sets(read, m));
+            let Some(mesh) = res.mesh(&item.primitive, tangent_set, uv_sets) else {
                 continue;
             };
             let material = item.primitive.material;

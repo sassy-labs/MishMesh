@@ -8,6 +8,10 @@ not an export target. Every feature is judged by whether it helps make assets fo
 > Status: **M2 in progress** (glTF document and I/O). All ADRs in [`docs/adr`](docs/adr) are decided.
 > [`docs/open-questions.md`](docs/open-questions.md) lists what still needs a decision.
 
+MishMesh reads and writes glTF 2.0. It also opens parts of the glTF 2.1 draft: GLBv3 files, buffers
+in named chunks, and external assets, which merge into the document on open. It can export GLBv3
+on request. See [ADR-0062](docs/adr/0062-gltf-2-1-draft.md).
+
 ## Layout
 
 One repository ([ADR-0010](docs/adr/0010-single-repository.md)):
