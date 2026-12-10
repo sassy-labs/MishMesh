@@ -211,7 +211,7 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    files open), the buffer is named after the `.gltf`. Optional text fields (it, an image's
    URI) can now be typed into when unset, and emptying one unsets it.*
 10. **Marbles Forever** (a Khronos physics asset) didn't work.
-   *2026-12-10 (ADR-0061, Proposed): its colliders name meshes (`geometry.mesh`), which
+   *2026-12-10 (ADR-0061): its colliders name meshes (`geometry.mesh`), which
    MishMesh read as nothing; its spiral is a kinematic body moving at its velocity. Triangle
    meshes now smooth their inner edges, so the marbles ride the spiral to the top and go round,
    and a file simulates the same way every time.*
