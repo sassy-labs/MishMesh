@@ -270,6 +270,9 @@ struct Points {
     position: Option<Chunked<[f32; 3]>>,
     edge: Option<Chunked<u32>>,
     selected: Option<Chunked<bool>>,
+    /// How selected each unselected point is, from 0 to 1 (soft selection, ADR-0055); `None`
+    /// until one is painted.
+    soft: Option<Chunked<f32>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -422,6 +425,11 @@ impl PolygonMesh {
 
     pub fn edge_points_column(&self) -> Option<&Chunked<[u32; 2]>> {
         self.edges.points.as_ref()
+    }
+
+    /// The soft selection amounts (ADR-0055), if any point has been given one.
+    pub fn soft_column(&self) -> Option<&Chunked<f32>> {
+        self.points.soft.as_ref()
     }
 
     pub fn selected_column(&self, domain: SelectDomain) -> Option<&Chunked<bool>> {
@@ -693,6 +701,10 @@ impl PolygonMesh {
         self.set_position(id, position);
         self.p_edge_mut().put(id, NONE);
         self.p_selected_mut().put(id, false);
+        if let Some(soft) = &mut self.points.soft {
+            soft.grow_to(slots);
+            soft.put(id, 0.0);
+        }
         id
     }
 

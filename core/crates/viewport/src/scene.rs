@@ -155,6 +155,10 @@ pub(crate) fn selection_bounds(document: &mishmesh_runtime::Document) -> Option<
                 .flat_map(|f| form.face_points(f).collect::<Vec<_>>())
                 .for_each(&mut add),
         }
+        // Soft selected points too (ADR-0055).
+        if form.soft_column().is_some() {
+            form.weighted_points().into_iter().for_each(|(p, _)| add(p));
+        }
         return bounds.get();
     }
     let selection = document.selection();

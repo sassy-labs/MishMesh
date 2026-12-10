@@ -171,7 +171,9 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    Comes with soft selection, where each point has a selected amount from 0 to 1 that
    selection painting (4) can paint and the falloff starts from.
    *2026-12-10 (ADR-0054): O in edit mode; gizmo drags take the points around
-   along by a falloff, the wheel sizing the radius. Soft selection is still to come.*
+   along by a falloff, the wheel sizing the radius.*
+   *2026-12-10 (ADR-0055, Proposed): soft selection: Option-drag in Paint Select paints a
+   selected amount per point that moves follow and the falloff starts from.*
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);

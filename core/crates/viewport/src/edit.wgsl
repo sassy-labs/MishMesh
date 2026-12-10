@@ -22,7 +22,7 @@ struct Edit {
 @group(1) @binding(0) var<uniform> edit: Edit;
 // Three floats per point slot.
 @group(1) @binding(1) var<storage, read> positions: array<f32>;
-// Per point slot: bit 0 live, bit 1 selected.
+// Per point slot: bit 0 live, bit 1 selected, bits 8 to 15 the soft selection amount (0 to 255).
 @group(1) @binding(2) var<storage, read> point_flags: array<u32>;
 // Two point ids per edge slot.
 @group(1) @binding(3) var<storage, read> edge_points: array<u32>;
@@ -67,11 +67,13 @@ fn vs_point(@builtin(vertex_index) vertex: u32, @builtin(instance_index) point: 
         return out;
     }
     let selected = (flags & 2u) != 0u;
-    let size = select(edit.params.z, edit.params.z + 2.0, selected);
+    // Soft selected points sit between unselected and selected, by how much.
+    let amount = select(f32((flags >> 8u) & 255u) / 255.0, 1.0, selected);
+    let size = edit.params.z + 2.0 * amount;
     let corner = quad_corner(vertex);
     let offset = corner * size / edit.params.xy;
     out.clip = vec4<f32>(clip.xy + offset * clip.w, clip.zw);
-    out.color = select(vec4<f32>(edit.unselected.rgb, 1.0), SELECTED, selected);
+    out.color = mix(vec4<f32>(edit.unselected.rgb, 1.0), SELECTED, amount);
     out.square = vec3<f32>(corner, size);
     return out;
 }

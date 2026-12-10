@@ -117,10 +117,24 @@ fn erase<T: Send + Sync + 'static>(chunk: &Arc<Vec<T>>) -> Arc<dyn std::any::Any
 
 /// Per chunk: live flag in bit 0, selected in bit 1.
 fn flags(live: &Chunked<bool>, selected: Option<&Chunked<bool>>, chunk: usize) -> Vec<u8> {
+    point_flags(live, selected, None, chunk)
+}
+
+/// [`flags`] with points' soft selection amounts (ADR-0055) in bits 8 to 15, 0 to 255.
+fn point_flags(
+    live: &Chunked<bool>,
+    selected: Option<&Chunked<bool>>,
+    soft: Option<&Chunked<f32>>,
+    chunk: usize,
+) -> Vec<u8> {
     let live = &live.chunks()[chunk];
     let selected = selected.and_then(|s| s.chunks().get(chunk));
+    let soft = soft.and_then(|s| s.chunks().get(chunk));
     let words: Vec<u32> = (0..CHUNK)
-        .map(|i| u32::from(live[i]) | u32::from(selected.is_some_and(|s| s[i])) << 1)
+        .map(|i| {
+            let amount = soft.map_or(0, |s| (s[i].clamp(0.0, 1.0) * 255.0).round() as u32);
+            u32::from(live[i]) | u32::from(selected.is_some_and(|s| s[i])) << 1 | amount << 8
+        })
         .collect();
     bytemuck::cast_slice(&words).to_vec()
 }
@@ -300,11 +314,14 @@ impl EditRenderer {
         }
         let live = form.point_live_column();
         let selected = form.selected_column(SelectDomain::Point);
+        let soft = form.soft_column();
         for (i, chunk) in live.chunks().iter().enumerate() {
             let mut sources = vec![erase(chunk)];
             sources.extend(selected.and_then(|s| s.chunks().get(i)).map(erase));
-            self.point_flags
-                .update(&self.queue, i, sources, || flags(live, selected, i));
+            sources.extend(soft.and_then(|s| s.chunks().get(i)).map(erase));
+            self.point_flags.update(&self.queue, i, sources, || {
+                point_flags(live, selected, soft, i)
+            });
         }
         if let Some(points) = form.edge_points_column() {
             for (i, chunk) in points.chunks().iter().enumerate() {

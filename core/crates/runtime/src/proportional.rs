@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use glam::{IVec3, Mat4, Quat, Vec3};
-use mishmesh_mesh::polygon::{PolygonMesh, SelectDomain};
+use mishmesh_mesh::polygon::PolygonMesh;
 use mishmesh_store::{Read, Table, Transaction};
 use serde_json::{Value, json};
 
@@ -149,62 +149,70 @@ fn update(tx: &mut Transaction<'_>, change: impl FnOnce(&mut ProportionalState))
     tx.insert_row(state);
 }
 
-/// How much each point moves along with the selection: 1 for selected points, less for those
-/// within `radius` (world units, measured to the nearest selected point) by `falloff`. Points
-/// that don't move are left out.
+/// How much each point moves along with the selection: its own amount (1 for selected points,
+/// its soft selection amount otherwise, ADR-0055), or more if a point within `radius` (world
+/// units) has an amount: that amount times `falloff` of the distance between them. Points that
+/// don't move are left out.
 pub fn weights(form: &PolygonMesh, world: Mat4, radius: f32, falloff: Falloff) -> Vec<(u32, f32)> {
     weights_at(&points_of(form, world), radius, falloff)
 }
 
-/// Every point of `form` with its world position and whether it's selected, for
-/// [`weights_at`].
-pub fn points_of(form: &PolygonMesh, world: Mat4) -> Vec<(u32, Vec3, bool)> {
+/// Every point of `form` with its world position and how selected it is (see
+/// [`PolygonMesh::amount`]), for [`weights_at`].
+pub fn points_of(form: &PolygonMesh, world: Mat4) -> Vec<(u32, Vec3, f32)> {
     form.points()
         .map(|p| {
             (
                 p,
                 world.transform_point3(Vec3::from(form.position(p))),
-                form.is_selected(SelectDomain::Point, p),
+                form.amount(p),
             )
         })
         .collect()
 }
 
-/// [`weights`] of points given as `(point, world position, selected)`, in their order.
-pub fn weights_at(points: &[(u32, Vec3, bool)], radius: f32, falloff: Falloff) -> Vec<(u32, f32)> {
-    let selected: Vec<Vec3> = points.iter().filter(|p| p.2).map(|p| p.1).collect();
-    if selected.is_empty() || radius <= 0.0 || !radius.is_finite() {
-        return points.iter().filter(|p| p.2).map(|p| (p.0, 1.0)).collect();
+/// [`weights`] of points given as `(point, world position, amount)`, in their order. Without a
+/// radius, each point's own amount.
+pub fn weights_at(points: &[(u32, Vec3, f32)], radius: f32, falloff: Falloff) -> Vec<(u32, f32)> {
+    let own: Vec<(u32, f32)> = points
+        .iter()
+        .filter(|p| p.2 > 0.0)
+        .map(|p| (p.0, p.2.min(1.0)))
+        .collect();
+    if own.is_empty() || radius <= 0.0 || !radius.is_finite() {
+        return own;
     }
-    // Selected points in a grid of `radius`-sized cells: a point's nearest selected point within
-    // the radius is in its own cell or a neighbour.
+    // Points with an amount in a grid of `radius`-sized cells: those that reach a point are in
+    // its own cell or a neighbour.
     let cell = |v: Vec3| (v / radius).floor().as_ivec3();
-    let mut grid: HashMap<IVec3, Vec<Vec3>> = HashMap::new();
-    for &position in &selected {
-        grid.entry(cell(position)).or_default().push(position);
+    let mut grid: HashMap<IVec3, Vec<(Vec3, f32)>> = HashMap::new();
+    for &(_, position, amount) in points.iter().filter(|p| p.2 > 0.0) {
+        grid.entry(cell(position))
+            .or_default()
+            .push((position, amount.min(1.0)));
     }
     let mut weights = Vec::new();
-    for &(p, position, is_selected) in points {
-        if is_selected {
-            weights.push((p, 1.0));
-            continue;
-        }
-        let home = cell(position);
-        let mut nearest = f32::INFINITY;
-        for x in -1..=1 {
-            for y in -1..=1 {
-                for z in -1..=1 {
-                    for &s in grid
-                        .get(&(home + IVec3::new(x, y, z)))
-                        .into_iter()
-                        .flatten()
-                    {
-                        nearest = nearest.min(s.distance_squared(position));
+    for &(p, position, amount) in points {
+        let mut weight = amount.min(1.0);
+        if weight < 1.0 {
+            let home = cell(position);
+            for x in -1..=1 {
+                for y in -1..=1 {
+                    for z in -1..=1 {
+                        for &(source, reach) in grid
+                            .get(&(home + IVec3::new(x, y, z)))
+                            .into_iter()
+                            .flatten()
+                        {
+                            if reach > weight {
+                                let d = source.distance(position);
+                                weight = weight.max(reach * falloff.weight(d, radius));
+                            }
+                        }
                     }
                 }
             }
         }
-        let weight = falloff.weight(nearest.sqrt(), radius);
         if weight > 0.0 {
             weights.push((p, weight));
         }

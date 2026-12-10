@@ -81,3 +81,60 @@ fn o_toggles_it_in_edit_mode_and_moves_take_the_points_around_along() {
             .all(|&p| (f.position(p)[1] + 1.0).abs() < 1e-5)
     );
 }
+
+#[test]
+fn soft_selected_points_move_part_of_the_way_and_the_falloff_starts_from_them() {
+    use mishmesh_mesh::polygon::SelectOp;
+    let mut document = Document::new();
+    document.run("mesh.add_cube", &json!({})).unwrap();
+    document.run("mesh.edit", &json!({})).unwrap();
+    let form = |document: &Document| document.editable().unwrap().form.clone();
+    let f = form(&document);
+    let top: Vec<u32> = f.points().filter(|&p| f.position(p)[1] > 0.0).collect();
+    let bottom: Vec<u32> = f.points().filter(|&p| f.position(p)[1] < 0.0).collect();
+
+    // Nothing hard selected, the top points half selected: a move takes them half way.
+    document.select_elements(&[], SelectOp::Replace);
+    let half: Vec<(u32, f32)> = top.iter().map(|&p| (p, 0.5)).collect();
+    assert!(document.set_soft_amounts(&half));
+    let f = form(&document);
+    assert!(top.iter().all(|&p| f.amount(p) == 0.5));
+    assert!(!f.has_selection());
+    assert_eq!(f.weighted_points().len(), top.len());
+    document
+        .run("transform.move", &json!({"offset": [0.0, 1.0, 0.0]}))
+        .unwrap();
+    let f = form(&document);
+    assert!(top.iter().all(|&p| (f.position(p)[1] - 1.5).abs() < 1e-5));
+    assert!(
+        bottom
+            .iter()
+            .all(|&p| (f.position(p)[1] + 1.0).abs() < 1e-5)
+    );
+    document.undo();
+
+    // With proportional editing, the falloff starts from their amount: the bottom points, 2
+    // away over a linear 4, get half of half.
+    document
+        .run(
+            "transform.move",
+            &json!({"offset": [0.0, 1.0, 0.0],
+                    "proportional": {"radius": 4.0, "falloff": "linear"}}),
+        )
+        .unwrap();
+    let f = form(&document);
+    assert!(top.iter().all(|&p| (f.position(p)[1] - 1.5).abs() < 1e-5));
+    assert!(
+        bottom
+            .iter()
+            .all(|&p| (f.position(p)[1] + 0.75).abs() < 1e-5)
+    );
+    document.undo();
+
+    // Amounts stay between 0 and 1; a new selection clears them.
+    document.set_soft_amounts(&[(top[0], 3.0), (top[1], -1.0)]);
+    let f = form(&document);
+    assert_eq!((f.soft(top[0]), f.soft(top[1])), (1.0, 0.0));
+    assert!(document.select_elements(&[], SelectOp::Replace));
+    assert!(form(&document).weighted_points().is_empty());
+}

@@ -696,13 +696,35 @@ impl Document {
         };
         if op == SelectOp::Replace
             && ids.is_empty()
-            && !self.editable().is_some_and(|e| e.form.has_selection())
+            && !self
+                .editable()
+                .is_some_and(|e| e.form.has_selection() || e.form.soft_column().is_some())
         {
             return false;
         }
         let mut tx = self.store.begin("Select");
         let done = edit::modify(&mut tx, state.mesh, |editable| {
             editable.form.select(state.domain, ids, op);
+            ((), Edited::default())
+        });
+        tx.commit();
+        matches!(done, Ok(Some(())))
+    }
+
+    /// Sets soft selection amounts (0 to 1) of points of the mesh in edit mode (ADR-0055): a
+    /// paint dab, as an undo step or part of the open interaction. Selected points stay selected.
+    /// Returns false outside edit mode.
+    pub fn set_soft_amounts(&mut self, amounts: &[(u32, f32)]) -> bool {
+        let Some(state) = self.edit_mode() else {
+            return false;
+        };
+        let mut tx = self.store.begin("Soft Select");
+        let done = edit::modify(&mut tx, state.mesh, |editable| {
+            for &(point, amount) in amounts {
+                if editable.form.is_point(point) {
+                    editable.form.set_soft(point, amount);
+                }
+            }
             ((), Edited::default())
         });
         tx.commit();

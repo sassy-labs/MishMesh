@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use glam::Vec3;
 
 use super::derive::vec3;
-use super::{AttributeValues, PolygonMesh, SelectDomain};
+use super::{AttributeValues, Chunked, PolygonMesh, SelectDomain};
 
 /// How a selection request combines with the current selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +73,8 @@ impl PolygonMesh {
     /// other domains' selection.
     pub fn select(&mut self, domain: SelectDomain, ids: &[u32], op: SelectOp) {
         if op == SelectOp::Replace {
+            // A new selection starts without soft amounts too.
+            self.clear_soft();
             for id in self.domain_ids(domain) {
                 self.set_selected(domain, id, false);
             }
@@ -88,8 +90,46 @@ impl PolygonMesh {
         self.flush_selection(domain);
     }
 
+    /// How selected point `point` is, from 0 to 1 (ADR-0055): 1 when it's selected, otherwise
+    /// its soft amount.
+    pub fn amount(&self, point: u32) -> f32 {
+        if self.is_selected(SelectDomain::Point, point) {
+            1.0
+        } else {
+            self.soft(point)
+        }
+    }
+
+    /// An unselected point's soft selection amount, from 0 to 1.
+    pub fn soft(&self, point: u32) -> f32 {
+        self.points.soft.as_ref().map_or(0.0, |soft| soft.at(point))
+    }
+
+    /// Sets a point's soft selection amount (clamped to 0..1).
+    pub fn set_soft(&mut self, point: u32, amount: f32) {
+        let slots = self.points.slots.slots;
+        let soft = self.points.soft.get_or_insert_with(|| Chunked::new(1));
+        soft.grow_to(slots);
+        soft.put(point, amount.clamp(0.0, 1.0));
+    }
+
+    /// Clears every soft selection amount.
+    pub fn clear_soft(&mut self) {
+        self.points.soft = None;
+    }
+
+    /// Points that are selected at all, with how much: selected ones 1, others their soft amount
+    /// if above 0.
+    pub fn weighted_points(&self) -> Vec<(u32, f32)> {
+        self.points()
+            .map(|p| (p, self.amount(p)))
+            .filter(|&(_, amount)| amount > 0.0)
+            .collect()
+    }
+
     /// Selects or deselects everything.
     pub fn select_all(&mut self, selected: bool) {
+        self.clear_soft();
         for domain in [SelectDomain::Point, SelectDomain::Edge, SelectDomain::Face] {
             for id in self.domain_ids(domain) {
                 self.set_selected(domain, id, selected);
@@ -97,7 +137,8 @@ impl PolygonMesh {
         }
     }
 
-    /// Whether anything is selected (points cover every domain after a flush).
+    /// Whether anything is selected (points cover every domain after a flush). Soft amounts
+    /// don't count; see [`PolygonMesh::weighted_points`].
     pub fn has_selection(&self) -> bool {
         self.points()
             .any(|p| self.is_selected(SelectDomain::Point, p))

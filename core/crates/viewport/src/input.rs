@@ -37,7 +37,9 @@
 //! drag with Option/Alt held) takes what a dragged rectangle covers: replacing the selection,
 //! adding to it with Shift, taking from it with Ctrl/Cmd. Paint select (C) runs until Esc, a
 //! right click or Return: a circle follows the pointer, dragging selects what it passes over
-//! (Ctrl/Cmd deselects), and the wheel sizes it. Only what nothing hides is taken.
+//! (Ctrl/Cmd deselects), and the wheel sizes it. Only what nothing hides is taken. Dragging with
+//! Option/Alt paints soft selection instead (ADR-0055): points gain a selected amount from 0 to 1,
+//! building up as a brush does (Ctrl/Cmd as well lowers it); moves take them part of the way.
 //!
 //! With proportional editing on (O, ADR-0054), a gizmo drag in edit mode takes the points around
 //! the selection along, less the further they are; a circle shows the radius, and the wheel
@@ -63,9 +65,9 @@ const CLICK_SLOP: f32 = 4.0;
 /// Proportional editing during an edit-mode gizmo drag (ADR-0054).
 #[derive(Clone, Debug)]
 struct Proportional {
-    /// Every point of the edited mesh, with its world position when the drag started and
-    /// whether it's selected.
-    points: Vec<(u32, Vec3, bool)>,
+    /// Every point of the edited mesh, with its world position when the drag started and how
+    /// selected it is (ADR-0055).
+    points: Vec<(u32, Vec3, f32)>,
     /// In world units.
     radius: f32,
     falloff: mishmesh_runtime::proportional::Falloff,
@@ -196,9 +198,12 @@ enum Gesture {
         end: Vec2,
         once: bool,
     },
-    /// Paint select, and how a held button paints: selecting or deselecting.
+    /// Paint select, and how a held button paints: selecting or deselecting, or with `soft`
+    /// (Option/Alt held when it went down) raising or lowering soft selection amounts
+    /// (ADR-0055).
     PaintSelect {
         painting: Option<SelectOp>,
+        soft: bool,
     },
     /// The loop cut tool: the edge under the pointer, if any, and how many cuts.
     LoopCut {
@@ -376,14 +381,19 @@ impl Controller {
         if let Some(state) = document.edit_mode() {
             let editable = document.editable()?;
             let world = scene::world_matrix(document.store(), state.node);
-            let points = editable.form.selected_points();
+            // At the selection's centre, soft selected points counting by how much (ADR-0055).
+            let points = editable.form.weighted_points();
             if points.is_empty() {
                 return None;
             }
-            let sum: Vec3 = points
+            let total: f32 = points.iter().map(|&(_, w)| w).sum();
+            let centre = points
                 .iter()
-                .map(|&p| world.transform_point3(Vec3::from_array(editable.form.position(p))))
-                .sum();
+                .map(|&(p, w)| {
+                    world.transform_point3(Vec3::from_array(editable.form.position(p))) * w
+                })
+                .sum::<Vec3>()
+                / total;
             let view = View::new(&self.camera, size);
             let axes = match self.orientation {
                 Orientation::Local => {
@@ -391,12 +401,7 @@ impl Controller {
                 }
                 Orientation::Global => WORLD_AXES,
             };
-            return Some(Gizmo::new(
-                self.mode,
-                sum / points.len() as f32,
-                axes,
-                &view,
-            ));
+            return Some(Gizmo::new(self.mode, centre, axes, &view));
         }
         let node = *document.selection().last()?;
         let world = scene::world_matrix(document.store(), node);
@@ -494,7 +499,10 @@ impl Controller {
                 true
             }
             "mesh.select_paint" => {
-                self.gesture = Gesture::PaintSelect { painting: None };
+                self.gesture = Gesture::PaintSelect {
+                    painting: None,
+                    soft: false,
+                };
                 self.hot = None;
                 true
             }
@@ -962,16 +970,62 @@ impl Controller {
 
     /// Paints with paint select's circle at `pixel`, if its button is down.
     fn paint_selection(&mut self, document: &mut Document, size: Vec2, pixel: Vec2) -> bool {
-        let Gesture::PaintSelect { painting: Some(op) } = self.gesture else {
+        let Gesture::PaintSelect {
+            painting: Some(op),
+            soft,
+        } = self.gesture
+        else {
             return false;
         };
         let radius = self.paint_radius * self.ui_scale;
+        if soft {
+            return self.paint_soft(document, size, pixel, radius, op == SelectOp::Remove);
+        }
         self.select_region(
             document,
             size,
             crate::edit::Region::Circle(pixel, radius),
             op,
         )
+    }
+
+    /// One dab of soft selection (ADR-0055): the points under the circle at `pixel` gain an
+    /// amount (lose it, with `remove`), most at its middle and none at its edge, as a brush.
+    /// Selected points stay selected.
+    fn paint_soft(
+        &self,
+        document: &mut Document,
+        size: Vec2,
+        pixel: Vec2,
+        radius: f32,
+        remove: bool,
+    ) -> bool {
+        /// How much a dab adds at the circle's middle.
+        const STRENGTH: f32 = 0.2;
+        let (Some(state), Some(editable)) = (document.edit_mode(), document.editable()) else {
+            return false;
+        };
+        let world = scene::world_matrix(document.store(), state.node);
+        let view = View::new(&self.camera, size);
+        let form = &editable.form;
+        let amounts: Vec<(u32, f32)> = crate::edit::inside(
+            document.store(),
+            form,
+            world,
+            mishmesh_mesh::polygon::SelectDomain::Point,
+            &view,
+            crate::edit::Region::Circle(pixel, radius),
+        )
+        .into_iter()
+        .filter_map(|p| {
+            let at = view.project(world.transform_point3(Vec3::from(form.position(p))))?;
+            let t = (1.0 - at.distance(pixel) / radius).clamp(0.0, 1.0);
+            let change = STRENGTH * t * t * (3.0 - 2.0 * t);
+            let amount = form.soft(p) + if remove { -change } else { change };
+            (change > 0.0).then_some((p, amount))
+        })
+        .collect();
+        !amounts.is_empty() && document.set_soft_amounts(&amounts)
     }
 
     /// Where the pointer is, in pixels.
@@ -1231,13 +1285,18 @@ impl Controller {
                 *end = pixel;
                 return true;
             }
-            (Gesture::PaintSelect { painting }, Button::Left) => {
+            (Gesture::PaintSelect { painting, soft }, Button::Left) => {
                 *painting = Some(if modifiers.ctrl {
                     SelectOp::Remove
                 } else {
                     SelectOp::Add
                 });
-                document.begin_interaction("Select");
+                *soft = modifiers.alt;
+                document.begin_interaction(if modifiers.alt {
+                    "Soft Select"
+                } else {
+                    "Select"
+                });
                 self.paint_selection(document, size, pixel);
                 return true;
             }
@@ -1396,13 +1455,14 @@ impl Controller {
             });
             let (start, weights) = match &proportional {
                 Some(proportional) => proportional.moving(),
+                // Selected points, and soft selected ones part of the way (ADR-0055).
                 None => editable
                     .form
-                    .selected_points()
+                    .weighted_points()
                     .into_iter()
-                    .map(|p| {
+                    .map(|(p, weight)| {
                         let position = Vec3::from_array(editable.form.position(p));
-                        ((p, world.transform_point3(position)), 1.0)
+                        ((p, world.transform_point3(position)), weight)
                     })
                     .unzip(),
             };
@@ -1809,8 +1869,13 @@ impl Controller {
                 self.select_region(document, size, crate::edit::Region::Rect(start, end), op);
                 true
             }
-            Gesture::PaintSelect { painting: Some(_) } if button == Button::Left => {
-                self.gesture = Gesture::PaintSelect { painting: None };
+            Gesture::PaintSelect {
+                painting: Some(_), ..
+            } if button == Button::Left => {
+                self.gesture = Gesture::PaintSelect {
+                    painting: None,
+                    soft: false,
+                };
                 document.end_interaction();
                 true
             }
@@ -1872,7 +1937,7 @@ impl Controller {
                 true
             }
             // Paint select ends, keeping what it painted.
-            Gesture::PaintSelect { painting } => {
+            Gesture::PaintSelect { painting, .. } => {
                 if painting.is_some() {
                     document.end_interaction();
                 }
@@ -2239,6 +2304,66 @@ mod tests {
         assert!(controller.cancel(&mut document));
         assert!(controller.selection_region().is_none());
         assert_eq!(selected(&document).len(), 2, "Esc keeps what was painted");
+    }
+
+    #[test]
+    fn option_paints_soft_selection_that_the_gizmo_moves_part_of_the_way() {
+        let (mut document, mut controller, node) = setup();
+        document.select(&[node], SelectMode::Replace);
+        document.run("mesh.edit", &json!({})).unwrap();
+        document.run("mesh.select_none", &json!({})).unwrap();
+        let camera = controller.camera;
+        let at = |x: f32, y: f32| {
+            View::new(&camera, SIZE)
+                .project(Vec3::new(x, y, 0.0))
+                .unwrap()
+        };
+        let form = |document: &Document| document.editable().unwrap().form.clone();
+        let corner = {
+            let f = form(&document);
+            f.points()
+                .find(|&p| f.position(p) == [1.0, 1.0, 0.0])
+                .unwrap()
+        };
+        assert!(controller.gizmo(&document, SIZE).is_none());
+
+        // Option-dabs on the top right corner raise its amount, as one undo step; nothing is
+        // selected outright.
+        assert!(controller.start_tool(&mut document, SIZE, at(1.0, 1.0), "mesh.select_paint"));
+        let alt = Modifiers { alt: true, ..NONE };
+        controller.pointer_down(&mut document, SIZE, at(1.0, 1.0), Button::Left, alt);
+        controller.pointer_move(&mut document, SIZE, at(1.0, 1.0));
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        let amount = form(&document).soft(corner);
+        assert!(amount > 0.3 && amount < 0.5, "two dabs: {amount}");
+        assert!(!form(&document).has_selection());
+        assert_eq!(document.undo_label(), Some("Soft Select"));
+        // With Ctrl as well, lower it.
+        controller.pointer_down(
+            &mut document,
+            SIZE,
+            at(1.0, 1.0),
+            Button::Left,
+            Modifiers {
+                alt: true,
+                ctrl: true,
+                ..NONE
+            },
+        );
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        assert!(form(&document).soft(corner) < amount);
+        let amount = form(&document).soft(corner);
+        assert!(controller.cancel(&mut document));
+
+        // The gizmo sits at the soft selected point and moves it part of the way.
+        let gizmo = controller.gizmo(&document, SIZE).unwrap();
+        assert!(gizmo.origin.distance(Vec3::new(1.0, 1.0, 0.0)) < 1e-5);
+        let handle = screen(&controller, gizmo.origin + Vec3::X * gizmo.size * 0.9);
+        controller.pointer_down(&mut document, SIZE, handle, Button::Left, NONE);
+        controller.type_value(&mut document, SIZE, "1", false);
+        controller.pointer_up(&mut document, SIZE, Button::Left);
+        let x = form(&document).position(corner)[0];
+        assert!((x - (1.0 + amount)).abs() < 1e-4, "{x} {amount}");
     }
 
     #[test]

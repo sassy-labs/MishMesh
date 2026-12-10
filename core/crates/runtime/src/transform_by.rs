@@ -173,20 +173,22 @@ impl Command for TransformBy {
             let world = world_matrix(tx, edit.node);
             let to_mesh = world.inverse();
             modify(tx, edit.mesh, |editable| {
-                let selected = editable.form.selected_points();
+                // Selected points, and soft selected ones by how much (ADR-0055).
+                let selected = editable.form.weighted_points();
                 if selected.is_empty() {
                     return ((), Edited::default());
                 }
                 let position =
                     |p: u32| world.transform_point3(Vec3::from(editable.form.position(p)));
-                // The pivot is the selection's centre, with or without the points around it.
-                let pivot =
-                    selected.iter().map(|&p| position(p)).sum::<Vec3>() / selected.len() as f32;
+                // The pivot is the selection's centre, weighted by how selected each point is,
+                // with or without the points proportional editing takes along.
+                let total: f32 = selected.iter().map(|&(_, w)| w).sum();
+                let pivot = selected.iter().map(|&(p, w)| position(p) * w).sum::<Vec3>() / total;
                 let weighted: Vec<(u32, f32)> = match proportional {
                     Some((radius, falloff)) => {
                         crate::proportional::weights(&editable.form, world, radius, falloff)
                     }
-                    None => selected.iter().map(|&p| (p, 1.0)).collect(),
+                    None => selected,
                 };
                 let moved: Vec<(u32, Vec3)> = weighted
                     .iter()
