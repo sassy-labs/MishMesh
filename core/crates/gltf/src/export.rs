@@ -730,11 +730,13 @@ impl<'r, R: Read> Exporter<'r, R> {
                         .insert(crate::khr::INSTANCING.to_owned(), instances);
                 }
                 self.node_flags(handle, &mut map);
-                if let Some(physics) =
-                    crate::physics::export_node(read, handle, &physics_indices, &|n| {
-                        node_index.get(&n).copied()
-                    })
-                {
+                if let Some(physics) = crate::physics::export_node(
+                    read,
+                    handle,
+                    &physics_indices,
+                    &|n| node_index.get(&n).copied(),
+                    &|m| mesh_index.get(&m).copied(),
+                ) {
                     map.get_or_insert_with(Map::new)
                         .insert(crate::physics::RIGID_BODIES.to_owned(), physics);
                     self.used.insert(crate::physics::RIGID_BODIES);

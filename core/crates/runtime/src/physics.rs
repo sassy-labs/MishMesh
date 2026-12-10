@@ -1,9 +1,10 @@
 //! Simulating the document's rigid bodies with Rapier (ADR-0029).
 //!
 //! Starting the simulation builds a Rapier world from the shown scene: a body for each node with
-//! a [`RigidBody`] (dynamic, or kinematic), a fixed one for a collider no rigid body owns, and a
-//! collider for each [`Collider`] (attached to the nearest rigid body at or above its node) and
-//! [`Trigger`] (a sensor). Shapes take the node's scale; a mesh geometry is its node's mesh, as a
+//! a [`RigidBody`] (dynamic, or kinematic: moving at its velocity, as if of infinite mass), a
+//! fixed one for a collider no rigid body owns, and a collider for each [`Collider`] (attached to
+//! the nearest rigid body at or above its node) and [`Trigger`] (a sensor). Velocities are in the
+//! node's space. Shapes take the node's scale; a mesh geometry is in its node's space, as a
 //! convex hull or a triangle mesh. Physics materials give friction and restitution and how they
 //! combine, collision filters the groups that collide. A joint connects the bodies owning its two
 //! nodes, each framed by its node, its definition's limits locking or limiting axes and its
@@ -149,12 +150,13 @@ fn mesh_points(read: &impl Read, mesh: Handle<Mesh>) -> (Vec<[f32; 3]>, Vec<[u32
     (points, triangles)
 }
 
-/// A collider or trigger's geometry as a Rapier collider, with `to_body` placing its node in the
-/// body's frame and `scale` the node's world scale.
+/// A collider or trigger's geometry as a Rapier collider: `node`'s shape, or its mesh in its
+/// space, with `body_pose` the body's frame and `scale` the node's world scale.
 fn shape_collider(
     read: &impl Read,
+    node: Handle<Node>,
     shape: Option<Handle<Shape>>,
-    mesh_node: Option<Handle<Node>>,
+    mesh: Option<Handle<Mesh>>,
     convex_hull: bool,
     scale: V,
     body_pose: (V, Q),
@@ -196,9 +198,8 @@ fn shape_collider(
             }
         });
     }
-    // A node's mesh, its points carried into the body's frame.
-    let node = mesh_node?;
-    let mesh = read.get(Node::MESH, node).ok().copied().flatten()?;
+    // The mesh, its points carried from the node's space into the body's frame.
+    let mesh = mesh.filter(|&m| read.contains(m))?;
     let (points, triangles) = mesh_points(read, mesh);
     if points.is_empty() {
         return None;
@@ -376,15 +377,17 @@ impl Simulation {
         let mut moving = Vec::new();
         for (&node, body) in &bodies_of {
             let (t, r, _) = world(read, node);
+            // A kinematic body keeps its velocity: it moves at it, pushing what it meets.
             let builder = if body.is_kinematic {
-                RigidBodyBuilder::kinematic_position_based()
+                RigidBodyBuilder::kinematic_velocity_based()
             } else {
                 RigidBodyBuilder::dynamic()
             };
+            // Velocities are in the node's space.
             let mut builder = builder
                 .pose(Pose::from_parts(t, r))
-                .linvel(V::from(body.linear_velocity))
-                .angvel(V::from(body.angular_velocity))
+                .linvel(r * V::from(body.linear_velocity))
+                .angvel(r * V::from(body.angular_velocity))
                 .gravity_scale(body.gravity_factor);
             if let Some(mass) = body.mass {
                 builder = builder.additional_mass(mass.max(0.0));
@@ -393,9 +396,7 @@ impl Simulation {
             handles.insert(node, (handle, (t, r)));
             let parent = read.get(Node::PARENT, node).ok().copied().flatten();
             let parent_world = parent.map_or((V::ZERO, Q::IDENTITY, V::ONE), |p| world(read, p));
-            if !body.is_kinematic {
-                moving.push((handle, node, parent_world));
-            }
+            moving.push((handle, node, parent_world));
         }
         // The rigid body a collider at `node` belongs to: its own or its nearest ancestor's.
         let owner = |node: Handle<Node>| {
@@ -450,9 +451,15 @@ impl Simulation {
                 && let Ok(c) = read.get_row(row)
             {
                 let (_, _, scale) = world(read, node);
-                if let Some(mut builder) =
-                    shape_collider(read, c.shape, c.mesh, c.convex_hull, scale, frame(node))
-                {
+                if let Some(mut builder) = shape_collider(
+                    read,
+                    node,
+                    c.shape,
+                    c.mesh,
+                    c.convex_hull,
+                    scale,
+                    frame(node),
+                ) {
                     if let Some(m) = c
                         .material
                         .and_then(|m| read.get_row::<PhysicsMaterial>(m).ok())
@@ -486,9 +493,15 @@ impl Simulation {
                 && let Ok(t) = read.get_row(row)
             {
                 let (_, _, scale) = world(read, node);
-                if let Some(builder) =
-                    shape_collider(read, t.shape, t.mesh, t.convex_hull, scale, frame(node))
-                {
+                if let Some(builder) = shape_collider(
+                    read,
+                    node,
+                    t.shape,
+                    t.mesh,
+                    t.convex_hull,
+                    scale,
+                    frame(node),
+                ) {
                     let builder = builder
                         .sensor(true)
                         .density(0.0)

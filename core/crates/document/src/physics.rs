@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use mishmesh_store::{Handle, Table};
 
-use crate::{Extensions, Extras, Node};
+use crate::{Extensions, Extras, Mesh, Node};
 
 /// The shape of an implicit shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -174,22 +174,22 @@ impl Default for RigidBody {
     }
 }
 
-/// `KHR_physics_rigid_bodies` on a node: the shape it collides with, an implicit `shape` or the
-/// mesh of node `mesh` (as its convex hull with `convex_hull`).
+/// `KHR_physics_rigid_bodies` on a node: the shape it collides with, an implicit `shape` or a
+/// `mesh` (as its convex hull with `convex_hull`), either in the node's own space.
 #[derive(Table, Clone, Debug, Default, PartialEq)]
 #[table(class = Authored)]
 pub struct Collider {
     #[index]
     pub node: Option<Handle<Node>>,
     pub shape: Option<Handle<Shape>>,
-    pub mesh: Option<Handle<Node>>,
+    pub mesh: Option<Handle<Mesh>>,
     pub convex_hull: bool,
     pub material: Option<Handle<PhysicsMaterial>>,
     pub filter: Option<Handle<CollisionFilter>>,
 }
 
 /// `KHR_physics_rigid_bodies` on a node: a volume that reports what enters it without blocking
-/// it: an implicit `shape` or node `mesh`'s mesh, or the triggers of `nodes` together
+/// it: an implicit `shape` or a `mesh` in the node's space, or the triggers of `nodes` together
 /// (kept as the file gave them).
 #[derive(Table, Clone, Debug, Default, PartialEq)]
 #[table(class = Authored)]
@@ -197,7 +197,7 @@ pub struct Trigger {
     #[index]
     pub node: Option<Handle<Node>>,
     pub shape: Option<Handle<Shape>>,
-    pub mesh: Option<Handle<Node>>,
+    pub mesh: Option<Handle<Mesh>>,
     pub convex_hull: bool,
     pub filter: Option<Handle<CollisionFilter>>,
     /// A compound trigger's nodes, by their index in the file it came from.

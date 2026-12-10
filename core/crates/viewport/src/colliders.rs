@@ -6,7 +6,7 @@
 //! draw too, so a fitted collider shows with its mesh.
 
 use glam::{Mat4, Vec3};
-use mishmesh_document::{Collider, Mesh, Node, NodeVisibility, Shape, ShapeKind, Trigger};
+use mishmesh_document::{Collider, Mesh, Node, Shape, ShapeKind, Trigger};
 use mishmesh_store::{Handle, Read};
 
 use crate::gizmo::{OverlayVertex, View, circle, ribbon};
@@ -138,15 +138,6 @@ fn mesh_edges(read: &impl Read, mesh: Handle<Mesh>) -> Vec<[Vec3; 2]> {
     edges
 }
 
-fn hidden(read: &impl Read, node: Handle<Node>) -> bool {
-    read.has_table::<NodeVisibility>()
-        && read
-            .rows_by(NodeVisibility::NODE, node)
-            .next()
-            .and_then(|row| read.get(NodeVisibility::VISIBLE, row).ok().copied())
-            == Some(false)
-}
-
 /// The selected nodes' (and their children's) colliders and triggers.
 pub(crate) fn overlay(
     read: &impl Read,
@@ -163,24 +154,20 @@ pub(crate) fn overlay(
     nodes.dedup();
     for node in nodes {
         let world: Mat4 = crate::scene::world_matrix(&posed, node);
-        // A hidden mesh collider (a fitted hull): its edges.
+        // A mesh collider other than the node's own mesh (a fitted hull): its edges, in the
+        // node's space.
         if read.has_table::<Collider>()
             && let Some(row) = read.rows_by(Collider::NODE, node).next()
-            && let Some(holder) = read.get(Collider::MESH, row).ok().copied().flatten()
-            && read.contains(holder)
-            && hidden(read, holder)
-            && let Some(mesh) = read.get(Node::MESH, holder).ok().copied().flatten()
+            && let Some(mesh) = read.get(Collider::MESH, row).ok().copied().flatten()
+            && read.contains(mesh)
+            && read.get(Node::MESH, node).ok().copied().flatten() != Some(mesh)
         {
-            let holder_world = crate::scene::world_matrix(&posed, holder);
-            let origin = holder_world.transform_point3(Vec3::ZERO);
+            let origin = world.transform_point3(Vec3::ZERO);
             let pixel = view.pixel_size(origin);
             if pixel > 0.0 {
                 let to_eye = view.toward_viewer(origin);
                 for [a, b] in mesh_edges(read, mesh) {
-                    let points = [
-                        holder_world.transform_point3(a),
-                        holder_world.transform_point3(b),
-                    ];
+                    let points = [world.transform_point3(a), world.transform_point3(b)];
                     ribbon(out, &points, to_eye, 1.5 * pixel, COLLIDER, |_| true);
                 }
             }

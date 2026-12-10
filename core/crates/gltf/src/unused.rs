@@ -46,7 +46,12 @@ pub fn remove_unused(tx: &mut Transaction<'_>) -> Result<Vec<Removed>, StoreErro
             .filter_map(|&n| tx_handle_bits(tx, column, n))
             .collect()
     };
-    let meshes = node_refs(NodeRef::Mesh);
+    // Meshes nodes show, and meshes colliders and triggers collide with.
+    let mut meshes = node_refs(NodeRef::Mesh);
+    if tx.has_table::<doc::Collider>() {
+        meshes.extend(referenced(tx, doc::Collider::MESH));
+        meshes.extend(referenced(tx, doc::Trigger::MESH));
+    }
     let cameras = node_refs(NodeRef::Camera);
     let skins = node_refs(NodeRef::Skin);
     note("meshes", delete_unless::<doc::Mesh>(tx, &meshes)?);
@@ -279,22 +284,6 @@ fn used_nodes(read: &impl Read) -> HashSet<Handle<Node>> {
             depends.extend(read.get(doc::Skin::SKELETON, skin).ok().copied().flatten());
         }
         if read.has_table::<doc::Collider>() {
-            for collider in read.rows_by(doc::Collider::NODE, node) {
-                depends.extend(
-                    read.get(doc::Collider::MESH, collider)
-                        .ok()
-                        .copied()
-                        .flatten(),
-                );
-            }
-            for trigger in read.rows_by(doc::Trigger::NODE, node) {
-                depends.extend(
-                    read.get(doc::Trigger::MESH, trigger)
-                        .ok()
-                        .copied()
-                        .flatten(),
-                );
-            }
             for joint in read.rows_by(doc::NodeJoint::NODE, node) {
                 depends.extend(
                     read.get(doc::NodeJoint::CONNECTED, joint)

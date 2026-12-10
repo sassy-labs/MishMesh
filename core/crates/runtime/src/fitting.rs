@@ -8,9 +8,9 @@
 //!   replacing the collider it had. Implicit shapes are centred on the node using them and turned
 //!   with it, so a fitted shape goes on a child node ("… Collider") placed to fit, which the gizmo
 //!   moves and edit mode's handles resize; colliders on child nodes belong to the parent's rigid
-//!   body. A hull is a new mesh of
-//!   at most `max_points` points (64 by default) on a hidden child node, the collider using it as
-//!   a convex hull, which edit mode can reshape; "mesh" collides with the node's own triangles.
+//!   body. A hull is a new mesh of at most `max_points` points (64 by default), which the node's
+//!   own collider uses as a convex hull (glTF's colliders name a mesh, in their node's space);
+//!   "mesh" collides with the node's own mesh, its triangles.
 //!
 //! Fitting works in the mesh's own space, on its rest positions.
 
@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use glam::{Mat3, Quat, Vec3};
 use mishmesh_document::{
-    Collider, EditableMesh, Mesh, Node, NodeVisibility, Polygons, Primitive, Shape, ShapeKind, Slot,
+    Collider, EditableMesh, Mesh, Node, Polygons, Primitive, Shape, ShapeKind, Slot, Trigger,
 };
 use mishmesh_mesh::polygon::PolygonMesh;
 use mishmesh_mesh::primitive::{ComponentType, ElementKind, Encoding};
@@ -433,11 +433,31 @@ pub fn hull(points: &[Vec3], max_points: usize) -> Option<PolygonMesh> {
     Some(form)
 }
 
-/// Removes `node`'s collider rows and the child nodes earlier fits made for it.
+/// Whether anything still uses `mesh`: a node showing it, or a collider or trigger.
+fn mesh_used(tx: &Transaction<'_>, mesh: Handle<Mesh>) -> bool {
+    tx.rows::<Node>()
+        .any(|n| tx.get(Node::MESH, n).ok().copied().flatten() == Some(mesh))
+        || (tx.has_table::<Collider>()
+            && (tx
+                .rows::<Collider>()
+                .any(|c| tx.get(Collider::MESH, c).ok().copied().flatten() == Some(mesh))
+                || tx
+                    .rows::<Trigger>()
+                    .any(|t| tx.get(Trigger::MESH, t).ok().copied().flatten() == Some(mesh))))
+}
+
+/// Removes `node`'s collider rows, a hull mesh nothing else uses, and the child nodes earlier
+/// fits made for it.
 fn clear_collider(tx: &mut Transaction<'_>, node: Handle<Node>) -> Result<(), CommandError> {
     if tx.has_table::<Collider>() {
         for row in tx.rows_by(Collider::NODE, node).collect::<Vec<_>>() {
+            let mesh = tx.get(Collider::MESH, row)?.filter(|&m| tx.contains(m));
             tx.delete(row)?;
+            if let Some(mesh) = mesh
+                && !mesh_used(tx, mesh)
+            {
+                tx.delete(mesh)?;
+            }
         }
     }
     let name = tx.get(Node::NAME, node)?.clone().unwrap_or_default();
@@ -446,11 +466,9 @@ fn clear_collider(tx: &mut Transaction<'_>, node: Handle<Node>) -> Result<(), Co
         if child_name == format!("{name} Collider") {
             let mesh = tx.get(Node::MESH, child)?.filter(|&m| tx.contains(m));
             tx.delete(child)?;
-            // A hull mesh nothing else shows goes with it.
+            // A hull mesh nothing else uses goes with it.
             if let Some(mesh) = mesh
-                && !tx
-                    .rows::<Node>()
-                    .any(|n| tx.get(Node::MESH, n).ok().copied().flatten() == Some(mesh))
+                && !mesh_used(tx, mesh)
             {
                 tx.delete(mesh)?;
             }
@@ -535,7 +553,7 @@ impl Command for FitCollider {
                 "mesh" => {
                     tx.insert_row(Collider {
                         node: Some(node),
-                        mesh: Some(node),
+                        mesh: Some(mesh),
                         ..Collider::default()
                     });
                 }
@@ -552,16 +570,10 @@ impl Command for FitCollider {
                         ..Mesh::default()
                     });
                     mishmesh_document::derive_mesh(tx, hull_mesh)?;
-                    let holder = child(tx, Vec3::ZERO, Quat::IDENTITY)?;
-                    tx.set(Node::MESH, holder, Some(hull_mesh))?;
-                    // Hidden (KHR_node_visibility): it's collision geometry, not something to see.
-                    tx.insert_row(NodeVisibility {
-                        node: Some(holder),
-                        visible: false,
-                    });
+                    // On the node itself: the hull is in its space.
                     tx.insert_row(Collider {
-                        node: Some(holder),
-                        mesh: Some(holder),
+                        node: Some(node),
+                        mesh: Some(hull_mesh),
                         convex_hull: true,
                         ..Collider::default()
                     });
@@ -720,24 +732,37 @@ mod tests {
         assert!((read.get(Shape::RADIUS, shape).unwrap() - 1.0).abs() < 1e-3);
         assert!(crate::edit::has_values(read, holder));
 
-        // A hull replaces it, on a hidden child, with at most 64 points.
+        // A hull replaces it and its child: the node's own collider, a new mesh of at most 64
+        // points in the node's space.
+        let meshes = document.store().rows::<Mesh>().count();
         document.run("physics.fit_hull", &json!({})).unwrap();
         let read = document.store();
-        assert!(read.rows_by(Collider::NODE, node).next().is_none());
-        let child = read.rows_by(Node::PARENT, node).next().unwrap();
-        let collider = read.rows_by(Collider::NODE, child).next().unwrap();
+        assert_eq!(read.rows_by(Node::PARENT, node).count(), 0);
+        let collider = read.rows_by(Collider::NODE, node).next().unwrap();
         assert!(*read.get(Collider::CONVEX_HULL, collider).unwrap());
-        let hull_mesh = read.get(Node::MESH, child).unwrap().unwrap();
+        let hull_mesh = read.get(Collider::MESH, collider).unwrap().unwrap();
+        assert_ne!(read.get(Node::MESH, node).unwrap(), &Some(hull_mesh));
+        assert_eq!(read.rows::<Mesh>().count(), meshes + 1);
         let form = crate::edit::editable(read, hull_mesh).unwrap();
         assert!(form.form.point_count() <= 64 && form.form.point_count() >= 4);
         form.form.validate().unwrap();
 
-        // A capsule replaces the hull, whose child and mesh go.
-        let meshes = document.store().rows::<Mesh>().count();
+        // A capsule replaces the hull, whose mesh goes.
         document.run("physics.fit_capsule", &json!({})).unwrap();
         let read = document.store();
         assert_eq!(read.rows_by(Node::PARENT, node).count(), 1);
-        assert_eq!(read.rows::<Mesh>().count(), meshes - 1);
+        assert_eq!(read.rows::<Mesh>().count(), meshes);
+
+        // Colliding with the mesh: the node's own mesh, on the node.
+        document.run("physics.collide_mesh", &json!({})).unwrap();
+        let read = document.store();
+        assert_eq!(read.rows_by(Node::PARENT, node).count(), 0);
+        let collider = read.rows_by(Collider::NODE, node).next().unwrap();
+        assert_eq!(
+            read.get(Collider::MESH, collider).unwrap(),
+            read.get(Node::MESH, node).unwrap()
+        );
+        assert_eq!(read.rows::<Mesh>().count(), meshes);
     }
 
     #[test]

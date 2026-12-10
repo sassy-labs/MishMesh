@@ -202,6 +202,12 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    where it is, for rotating about its middle.
    *2026-12-10 (ADR-0060): Node → Set Origin → Origin to Geometry, the middle of
    the mesh's bounds.*
+8. **Converting images** to WebP, PNG or JPEG.
+9. **Naming the file** a `.gltf`'s buffer is stored in, when it's stored as a file.
+10. **Marbles Forever** (a Khronos physics asset) didn't work.
+   *2026-12-10 (ADR-0061, Proposed): its colliders name meshes (`geometry.mesh`), which
+   MishMesh read as nothing; its spiral is a kinematic body moving at its velocity. The marbles
+   now roll and are lifted, but slip back down the spiral partway; that's left to tune.*
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;
 image filters (HSV, blur, sharpen, invert, colour space, blending, baking a texture transform);

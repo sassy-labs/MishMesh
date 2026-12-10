@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use mishmesh_document::{
-    Collider, CollisionFilter, Combine, Node, NodeJoint, PhysicsJoint, PhysicsMaterial, RigidBody,
-    Shape, ShapeKind, Trigger,
+    Collider, CollisionFilter, Combine, Mesh, Node, NodeJoint, PhysicsJoint, PhysicsMaterial,
+    RigidBody, Shape, ShapeKind, Trigger,
 };
 use mishmesh_store::{Handle, Read, Transaction};
 use serde_json::{Map, Value, json};
@@ -193,12 +193,16 @@ pub(crate) fn import_roots(
     roots
 }
 
-/// A collider's or trigger's geometry: an implicit shape, or a node's mesh (convex hull or not).
+/// A collider's or trigger's geometry: an implicit shape, or a mesh (convex hull or not) in the
+/// node's space. Drafts of the extension named a node whose mesh it was; that node's mesh is
+/// taken.
 fn geometry(
+    tx: &Transaction<'_>,
     value: &Value,
     roots: &Roots,
     nodes: &[Handle<Node>],
-) -> (Option<Handle<Shape>>, Option<Handle<Node>>, bool) {
+    meshes: &[Handle<Mesh>],
+) -> (Option<Handle<Shape>>, Option<Handle<Mesh>>, bool) {
     let Some(geometry) = value.get("geometry") else {
         return (None, None, false);
     };
@@ -210,7 +214,12 @@ fn geometry(
     };
     (
         index("shape").and_then(|i| roots.shapes.get(i).copied()),
-        index("node").and_then(|i| nodes.get(i).copied()),
+        index("mesh")
+            .and_then(|i| meshes.get(i).copied())
+            .or_else(|| {
+                let node = index("node").and_then(|i| nodes.get(i).copied())?;
+                tx.get(Node::MESH, node).ok().copied().flatten()
+            }),
         geometry
             .get("convexHull")
             .and_then(Value::as_bool)
@@ -225,6 +234,7 @@ pub(crate) fn import_node(
     value: &Value,
     roots: &Roots,
     nodes: &[Handle<Node>],
+    meshes: &[Handle<Mesh>],
 ) {
     let index = |v: &Value, key: &str| v.get(key).and_then(Value::as_u64).map(|i| i as usize);
     if let Some(motion) = value.get("motion") {
@@ -246,7 +256,7 @@ pub(crate) fn import_node(
         });
     }
     if let Some(collider) = value.get("collider") {
-        let (shape, mesh, convex_hull) = geometry(collider, roots, nodes);
+        let (shape, mesh, convex_hull) = geometry(tx, collider, roots, nodes, meshes);
         tx.insert_row(Collider {
             node: Some(node),
             shape,
@@ -258,7 +268,7 @@ pub(crate) fn import_node(
         });
     }
     if let Some(trigger) = value.get("trigger") {
-        let (shape, mesh, convex_hull) = geometry(trigger, roots, nodes);
+        let (shape, mesh, convex_hull) = geometry(tx, trigger, roots, nodes, meshes);
         tx.insert_row(Trigger {
             node: Some(node),
             shape,
@@ -422,22 +432,23 @@ pub(crate) fn export_roots(read: &impl Read) -> (Option<Value>, Option<Value>, I
     )
 }
 
-/// A node's `KHR_physics_rigid_bodies`, if it has any physics. `node_index` gives other nodes'
-/// indices in the file.
+/// A node's `KHR_physics_rigid_bodies`, if it has any physics. `node_index` and `mesh_index`
+/// give other nodes' and meshes' indices in the file.
 pub(crate) fn export_node(
     read: &impl Read,
     node: Handle<Node>,
     indices: &Indices,
     node_index: &dyn Fn(Handle<Node>) -> Option<u32>,
+    mesh_index: &dyn Fn(Handle<Mesh>) -> Option<u32>,
 ) -> Option<Value> {
     let mut object = Map::new();
-    let geometry = |shape: Option<Handle<Shape>>, mesh: Option<Handle<Node>>, convex: bool| {
+    let geometry = |shape: Option<Handle<Shape>>, mesh: Option<Handle<Mesh>>, convex: bool| {
         let mut g = Map::new();
         if let Some(i) = shape.and_then(|s| indices.shapes.get(&s)) {
             g.insert("shape".into(), json!(i));
         }
-        if let Some(i) = mesh.and_then(node_index) {
-            g.insert("node".into(), json!(i));
+        if let Some(i) = mesh.and_then(mesh_index) {
+            g.insert("mesh".into(), json!(i));
             if convex {
                 g.insert("convexHull".into(), json!(true));
             }

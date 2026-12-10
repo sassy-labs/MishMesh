@@ -283,3 +283,97 @@ fn planes_stop_the_ball_and_round_trip() {
         document.stop_physics();
     }
 }
+
+/// A floor whose mesh lies in its node's XY plane, turned to lie flat (as Blender writes
+/// Z-up nodes), colliding as `geometry.mesh`; a ball above it; a kinematic spinner turned the same
+/// way, spinning about its own Z. `geometry` is the floor's collider geometry.
+fn mesh_floor(geometry: serde_json::Value) -> Document {
+    let flat = [
+        -std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    let json = json!({
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_implicit_shapes", "KHR_physics_rigid_bodies"],
+        "extensions": {"KHR_implicit_shapes": {"shapes": [{"type": "sphere", "sphere": {"radius": 0.5}}]}},
+        "buffers": [{"byteLength": 60, "uri": "data:application/octet-stream;base64,AACgwAAAoMAAAAAAAACgQAAAoMAAAAAAAACgQAAAoEAAAAAAAACgwAAAoEAAAAAAAAABAAIAAAACAAMA"}],
+        "bufferViews": [{"buffer": 0, "byteLength": 48}, {"buffer": 0, "byteOffset": 48, "byteLength": 12}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-5.0, -5.0, 0.0], "max": [5.0, 5.0, 0.0]},
+            {"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"}
+        ],
+        "meshes": [{"name": "Floor", "primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "scenes": [{"nodes": [0, 1, 2]}],
+        "nodes": [
+            {"name": "Floor", "rotation": flat, "mesh": 0,
+             "extensions": {"KHR_physics_rigid_bodies": {"collider": {"geometry": geometry}}}},
+            {"name": "Ball", "translation": [0.0, 2.0, 0.0], "extensions": {"KHR_physics_rigid_bodies": {
+                "motion": {"mass": 1.0}, "collider": {"geometry": {"shape": 0}}}}},
+            {"name": "Spinner", "translation": [20.0, 0.0, 0.0], "rotation": flat,
+             "extensions": {"KHR_physics_rigid_bodies": {
+                "motion": {"isKinematic": true, "angularVelocity": [0.0, 0.0, 2.0]}}}}
+        ]
+    });
+    Document::open(json.to_string().as_bytes(), &mut |_| Err(String::new())).unwrap()
+}
+
+fn named(document: &Document, name: &str) -> mishmesh_store::Handle<doc::Node> {
+    let store = document.store();
+    store
+        .rows::<doc::Node>()
+        .find(|&n| store.get(doc::Node::NAME, n).unwrap().as_deref() == Some(name))
+        .unwrap()
+}
+
+#[test]
+fn mesh_colliders_are_meshes_in_their_nodes_space_and_kinematic_bodies_spin() {
+    // glTF's `geometry.mesh`, and an earlier draft's `geometry.node` naming the node whose mesh
+    // it is.
+    for geometry in [json!({"mesh": 0}), json!({"node": 0})] {
+        let mut document = mesh_floor(geometry.clone());
+        let floor = named(&document, "Floor");
+        let store = document.store();
+        let collider = store.rows_by(doc::Collider::NODE, floor).next().unwrap();
+        assert_eq!(
+            store.get(doc::Collider::MESH, collider).unwrap(),
+            store.get(doc::Node::MESH, floor).unwrap(),
+            "{geometry}"
+        );
+        // Written as glTF names it now.
+        let reopened = Document::open(&document.export_glb(), &mut |_| Err(String::new())).unwrap();
+        let floor_again = named(&reopened, "Floor");
+        let store_again = reopened.store();
+        let collider_again = store_again
+            .rows_by(doc::Collider::NODE, floor_again)
+            .next()
+            .unwrap();
+        assert_eq!(
+            store_again
+                .get(doc::Collider::MESH, collider_again)
+                .unwrap(),
+            store_again.get(doc::Node::MESH, floor_again).unwrap()
+        );
+
+        // The ball lands on the floor, flat in the world, not standing on its edge.
+        let ball = named(&document, "Ball");
+        let spinner = named(&document, "Spinner");
+        document.start_physics();
+        for _ in 0..120 {
+            document.step_physics(1.0 / 60.0);
+        }
+        let rest = mishmesh_runtime::anim::posed_trs(document.store(), ball).0[1];
+        assert!(rest > 0.4 && rest < 0.6, "{geometry}: rests at {rest}");
+        // Two seconds at 2 radians a second about its own Z, which points up in the world.
+        let (place, turn, _) = mishmesh_runtime::anim::posed_trs(document.store(), spinner);
+        assert!((glam::Vec3::from(place) - glam::Vec3::new(20.0, 0.0, 0.0)).length() < 1e-3);
+        let flat = glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let expected = glam::Quat::from_rotation_y(4.0) * flat;
+        assert!(
+            glam::Quat::from_array(turn).dot(expected).abs() > 0.999,
+            "{turn:?}"
+        );
+        document.stop_physics();
+    }
+}

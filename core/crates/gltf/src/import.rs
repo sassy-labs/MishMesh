@@ -864,7 +864,7 @@ impl Importer<'_> {
         }
         for (handle, value) in handles.iter().zip(&physics) {
             if let Some(value) = value {
-                crate::physics::import_node(tx, *handle, value, &physics_roots, &handles);
+                crate::physics::import_node(tx, *handle, value, &physics_roots, &handles, meshes);
             }
         }
         for (parent, node) in root.nodes.iter().enumerate() {
