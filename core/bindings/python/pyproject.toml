@@ -6,6 +6,7 @@ build-backend = "maturin"
 name = "mishmesh"
 description = "Scripting for MishMesh, the glTF-native 3D editor: documents, tables and commands."
 requires-python = ">=3.10"
+license = "MIT"
 dynamic = ["version"]
 
 [tool.maturin]

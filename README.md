@@ -50,3 +50,8 @@ Toolchain expectations: Rust stable through `rustup` (edition 2024, 1.85+), CMak
 Ninja, and a current vcpkg checkout with `VCPKG_ROOT` set. No system Qt is needed: vcpkg provides it
 ([ADR-0009](docs/adr/0009-qt-frontend-toolchain.md)). See [frontend-qt/README.md](frontend-qt/README.md)
 for host prerequisites.
+
+## License
+
+MishMesh is released under the [MIT License](LICENSE). The bundled Lucide icons keep their own
+[license](frontend-qt/resources/icons/LICENSE).
