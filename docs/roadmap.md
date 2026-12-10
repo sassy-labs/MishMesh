@@ -153,7 +153,7 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
 
 1. **Arcball orbiting**: an orbit that can also roll the view about its own axis, as an
    alternative to the turntable orbit that keeps Z up.
-   *2026-12-10 (ADR-0056, Proposed): View → Viewpoint → Arcball Orbiting, a remembered
+   *2026-12-10 (ADR-0056): View → Viewpoint → Arcball Orbiting, a remembered
    preference; turning to an axis view eases the roll away.*
 2. **Fly mode** (Shift+`): WASD to move, the mouse to look, Q/E down and up, the wheel for speed.
 3. **Carrying the view along**: holding a key while dragging the move gizmo moves the camera with
