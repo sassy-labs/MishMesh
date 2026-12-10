@@ -1705,8 +1705,7 @@ void MainWindow::openFile(const QString& path)
 
 void MainWindow::openFileAsked(const QString& path)
 {
-    if (maybeSave())
-        m_controller->open(path);
+    openDropped(path);
 }
 
 bool MainWindow::saveAs()
@@ -1843,11 +1842,14 @@ void MainWindow::openDropped(const QString& path)
     QTimer::singleShot(0, this, [this, path] {
         const QString suffix = QFileInfo(path).suffix().toLower();
         if (suffix == u"hdr" || suffix == u"exr") {
-            if (useEnvironment(path))
+            // No views without a GPU, so nothing to light.
+            if (m_viewports && useEnvironment(path))
                 m_environmentBackground->setChecked(true);
-        } else if (maybeSave()) {
+        } else if ((suffix == u"gltf" || suffix == u"glb") && maybeSave()) {
             openFile(path);
         }
+        // Anything else is left alone: macOS opens each file of a drop on the Dock icon, so a
+        // .gltf's .bin and textures come too.
     });
 }
 

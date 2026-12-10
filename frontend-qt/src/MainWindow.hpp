@@ -27,8 +27,9 @@ public:
     explicit MainWindow(const mishmesh::Gpu* gpu, QWidget* parent = nullptr, bool python = true);
 
     void openFile(const QString& path);
-    /// Opens `path` as File → Open does, asking first to save unsaved changes: for files the
-    /// system asks the app to open (from Finder).
+    /// For files the system asks the app to open (from Finder or the Dock): as a drop on the
+    /// window, a glTF file opens, asking first to save unsaved changes, and an HDR image becomes
+    /// the environment. Other files are ignored.
     void openFileAsked(const QString& path);
     // For screenshots from scripts: selects the first node named `node` (if given), shows the
     // first row of `assetTable` in the properties panel, and the bottom panel's view named
@@ -57,7 +58,8 @@ protected:
 
 private:
     // Once a drop has returned: opens a dropped .glb or .gltf, after offering to save changes,
-    // or makes a dropped .hdr or .exr the environment, shown behind the active view.
+    // or makes a dropped .hdr or .exr the environment, shown behind the active view. Other files
+    // are ignored.
     void openDropped(const QString& path);
     // Lights every view with the HDR image at `path`, or the studio for an empty path, and
     // remembers it for next time; returns whether that worked (a warning says why not).
