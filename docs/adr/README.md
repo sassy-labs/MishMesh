@@ -63,9 +63,9 @@ short and get superseded rather than rewritten. Status is one of
 | [0055](0055-soft-selection.md) | Soft selection | **Accepted** | — |
 | [0056](0056-arcball-orbiting.md) | Arcball orbiting | **Accepted** | — |
 | [0057](0057-fly-mode.md) | Fly mode | **Accepted** | — |
-| [0058](0058-carrying-the-view-along.md) | Carrying the view along with a move | Proposed | — |
-| [0059](0059-plane-colliders.md) | Plane colliders | Proposed | — |
-| [0060](0060-origin-to-geometry.md) | Origin to Geometry | Proposed | — |
+| [0058](0058-carrying-the-view-along.md) | Carrying the view along with a move | **Accepted** | — |
+| [0059](0059-plane-colliders.md) | Plane colliders | **Accepted** | — |
+| [0060](0060-origin-to-geometry.md) | Origin to Geometry | **Accepted** | — |
 
 ## Template
 

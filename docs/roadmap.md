@@ -182,7 +182,7 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
 ## Requests, 2026-12-10
 
 1. **Carrying the view along** (request 3 above): the view moves with an object being dragged.
-   *2026-12-10 (ADR-0058, Proposed): hold Option/Alt during a move drag.*
+   *2026-12-10 (ADR-0058): hold Option/Alt during a move drag.*
 2. **Clicking the navigation cube's facing side** turns to the opposite side: from the front,
    clicking Front looks from the back; the same for the other axes.
    *2026-12-10: done; faces and axis ends both.*
@@ -197,10 +197,10 @@ Found while using the editor. Blender's keys in brackets; each also gets a macOS
    *2026-12-10: done; each level's strength and width follow its cell size against the
    zoom, so a level passing from strong to faint does it gradually.*
 6. **A plane collider shape.**
-   *2026-12-10 (ADR-0059, Proposed): KHR_implicit_shapes' plane, and Fit Plane Collider.*
+   *2026-12-10 (ADR-0059): KHR_implicit_shapes' plane, and Fit Plane Collider.*
 7. **Origin to geometry**: move a node's origin to the centre of its mesh, keeping the mesh
    where it is, for rotating about its middle.
-   *2026-12-10 (ADR-0060, Proposed): Node → Set Origin → Origin to Geometry, the middle of
+   *2026-12-10 (ADR-0060): Node → Set Origin → Origin to Geometry, the middle of
    the mesh's bounds.*
 
 **Later**: narrowing index types, clamping and de-interleaving accessors, vertex clustering;

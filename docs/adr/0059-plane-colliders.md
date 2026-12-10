@@ -1,6 +1,6 @@
 # 0059 — Plane colliders
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-10
 
 ## Context

@@ -1,6 +1,6 @@
 # 0058 — Carrying the view along with a move
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-10
 
 ## Context
