@@ -64,3 +64,12 @@ overlay (`hud.rs`) draws only vector shapes and stroke text: no icons, tooltips 
   beside the icon. Proportional Editing toggles on a click; holding it or a right click opens
   the falloffs.
 - Wayland doesn't let an app place its own windows, so there the shelf may not sit over the views.
+- Decision 4 is replaced: the brush's settings and Weight Paint's joint leave the title bar for
+  **tool options**, a palette of the same kind to the right of the shelf, titled with the tool in
+  use and holding only its settings. A sculpt brush ("Grab Brush") has its radius, strength and
+  mirroring; Weight Paint adds the joint; proportional editing, while on in edit mode, its falloff
+  and its radius in scene units. It hides when the tool in use has none, and the shelf hides in a
+  mode without tools (Weight Paint), the options taking its place. Changing a setting gives the
+  keyboard back to the main window. The palette catches up when the event loop goes idle, since
+  these settings are session state that changes without the document reporting it (O, [ and ],
+  the wheel during a proportional drag).

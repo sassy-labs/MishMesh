@@ -1,4 +1,5 @@
 #include "MainWindow.hpp"
+#include "ToolOptions.hpp"
 #include "DockGrips.hpp"
 #include "ToolShelf.hpp"
 
@@ -144,7 +145,21 @@ MainWindow::MainWindow(const mishmesh::Gpu* gpu, QWidget* parent, bool python)
     });
     connect(m_controller, &DocumentController::documentReplaced, this, &MainWindow::noteInteractivity);
     connect(m_controller, &DocumentController::interactivityAffected, this, &MainWindow::warnInteractivity);
+    // Tool settings are session state, which changes without the document reporting it (O, the
+    // wheel during a proportional drag, [ and ]): the tool options catch up when the event loop
+    // goes idle.
+    connect(QAbstractEventDispatcher::instance(), &QAbstractEventDispatcher::aboutToBlock, this, [this] {
+        if (toolState() != m_toolState)
+            updateActions();
+    });
     updateActions();
+}
+
+QString MainWindow::toolState() const
+{
+    const mishmesh::Document& document = m_controller->document();
+    return mishmesh::toQString(mishmesh::brush_state(document)) + mishmesh::toQString(mishmesh::proportional_state(document))
+        + (document.checked_command("mesh.proportional") ? u'1' : u'0');
 }
 
 namespace {
@@ -1145,46 +1160,100 @@ void MainWindow::buildToolBar()
         tool->setCheckable(true);
         tool->setData(id);
         sculptGroup->addAction(tool);
-        connect(tool, &QAction::triggered, this, [this, id] { runBrush({{"tool", id}}); });
+        // Checked, not clicked: VoiceOver's press checks it without a click.
+        connect(tool, &QAction::toggled, this, [this, id](bool on) {
+            if (on)
+                runBrush({{"tool", id}});
+        });
         m_sculptTools << tool;
     }
     if (m_shelf)
         m_shelf->fit();
 
+    // The tool in use's settings, beside the shelf (or, without a viewport, nowhere: the brushes
+    // need one): a brush's radius, strength and mirroring, and in Weight Paint Mode the joint;
+    // proportional editing's falloff and radius.
+    m_options = new ToolOptions(this, m_shelf ? static_cast<QWidget*>(m_shelf) : this);
+    const auto keyboardBack = [this] { m_options->giveBackKeyboard(); };
+    const auto valueRow = [](QSlider* slider, QLabel* value) {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(8);
+        slider->setMinimumWidth(150);
+        value->setMinimumWidth(value->fontMetrics().horizontalAdvance(QStringLiteral("400 px")));
+        value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(slider, 1);
+        row->addWidget(value);
+        return row;
+    };
+    m_brushPage = new QWidget;
+    m_brushForm = new QFormLayout(m_brushPage);
+    m_brushForm->setContentsMargins(0, 0, 0, 0);
+    m_brushForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     // Weight Paint Mode's joint: whose weights the brush paints (and the mesh shows).
-    m_joint = new QComboBox(toolBar);
-    m_joint->setAttribute(Qt::WA_MacSmallSize);
-    m_joint->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_joint = new QComboBox(m_brushPage);
     m_joint->setToolTip(tr("The joint whose weights the brush paints"));
-    connect(m_joint, &QComboBox::activated, this, [this](int index) { runBrush({{"joint", index}}); });
-    m_jointItem = toolBar->addWidget(m_joint);
-
-    // The brush's size on screen, strength and mirroring, in a popover; [ and ] resize it.
-    auto* brushButton = new QToolButton(toolBar);
-    brushButton->setIcon(symbol(QStringLiteral("circle.circle")));
-    brushButton->setToolTip(tr("Brush: size ([ ]), strength (Shift+[ ]) and X symmetry"));
-    brushButton->setPopupMode(QToolButton::InstantPopup);
-    auto* brushMenu = new QMenu(brushButton);
-    auto* brushPanel = new QWidget(brushMenu);
-    auto* brushForm = new QFormLayout(brushPanel);
-    brushForm->setContentsMargins(12, 8, 12, 8);
-    m_brushRadius = new QSlider(Qt::Horizontal, brushPanel);
+    connect(m_joint, &QComboBox::activated, this, [this, keyboardBack](int index) {
+        runBrush({{"joint", index}});
+        keyboardBack();
+    });
+    m_brushRadius = new QSlider(Qt::Horizontal, m_brushPage);
     m_brushRadius->setRange(4, 400);
-    m_brushRadius->setMinimumWidth(160);
-    m_brushStrength = new QSlider(Qt::Horizontal, brushPanel);
+    m_brushRadius->setToolTip(tr("The brush's radius on screen ([ and ])"));
+    m_brushRadiusText = new QLabel(m_brushPage);
+    m_brushStrength = new QSlider(Qt::Horizontal, m_brushPage);
     m_brushStrength->setRange(0, 100);
-    m_brushSymmetry = new QCheckBox(tr("Mirror across X"), brushPanel);
-    brushForm->addRow(tr("Radius:"), m_brushRadius);
-    brushForm->addRow(tr("Strength:"), m_brushStrength);
-    brushForm->addRow(QString(), m_brushSymmetry);
-    auto* brushAction = new QWidgetAction(brushMenu);
-    brushAction->setDefaultWidget(brushPanel);
-    brushMenu->addAction(brushAction);
-    brushButton->setMenu(brushMenu);
-    connect(m_brushRadius, &QSlider::valueChanged, this, [this](int v) { runBrush({{"radius", v}}); });
-    connect(m_brushStrength, &QSlider::valueChanged, this, [this](int v) { runBrush({{"strength", v / 100.0}}); });
-    connect(m_brushSymmetry, &QCheckBox::toggled, this, [this](bool on) { runBrush({{"symmetry", on}}); });
-    m_brushItem = toolBar->addWidget(brushButton);
+    m_brushStrength->setToolTip(tr("How strongly each dab works (Shift+[ and Shift+])"));
+    m_brushStrengthText = new QLabel(m_brushPage);
+    m_brushSymmetry = new QCheckBox(tr("Mirror across X"), m_brushPage);
+    m_brushForm->addRow(tr("Joint"), m_joint);
+    m_brushForm->addRow(tr("Radius"), valueRow(m_brushRadius, m_brushRadiusText));
+    m_brushForm->addRow(tr("Strength"), valueRow(m_brushStrength, m_brushStrengthText));
+    m_brushForm->addRow(QString(), m_brushSymmetry);
+    connect(m_brushRadius, &QSlider::valueChanged, this, [this](int v) {
+        m_brushRadiusText->setText(tr("%1 px").arg(v));
+        runBrush({{"radius", v}});
+    });
+    connect(m_brushStrength, &QSlider::valueChanged, this, [this](int v) {
+        m_brushStrengthText->setText(tr("%1%").arg(v));
+        runBrush({{"strength", v / 100.0}});
+    });
+    connect(m_brushRadius, &QSlider::sliderReleased, this, keyboardBack);
+    connect(m_brushStrength, &QSlider::sliderReleased, this, keyboardBack);
+    connect(m_brushSymmetry, &QCheckBox::toggled, this, [this, keyboardBack](bool on) {
+        runBrush({{"symmetry", on}});
+        keyboardBack();
+    });
+    m_options->addPage(m_brushPage);
+
+    // Proportional editing (ADR-0054): how the effect fades, and how far it reaches in the
+    // scene's units (the wheel also changes it during a drag).
+    m_proportionalPage = new QWidget;
+    auto* proportionalForm = new QFormLayout(m_proportionalPage);
+    proportionalForm->setContentsMargins(0, 0, 0, 0);
+    proportionalForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_falloff = new QComboBox(m_proportionalPage);
+    for (const auto& [name, label] : {std::pair{"smooth", tr("Smooth")}, std::pair{"sphere", tr("Sphere")},
+                                      std::pair{"root", tr("Root")}, std::pair{"inverse_square", tr("Inverse Square")},
+                                      std::pair{"sharp", tr("Sharp")}, std::pair{"linear", tr("Linear")},
+                                      std::pair{"constant", tr("Constant")}})
+        m_falloff->addItem(label, QString::fromLatin1(name));
+    connect(m_falloff, &QComboBox::activated, this, [this, keyboardBack](int index) {
+        m_controller->run(QStringLiteral("proportional.set"), {{"falloff", m_falloff->itemData(index).toString()}});
+        updateActions();
+        keyboardBack();
+    });
+    m_proportionalRadius = new ValueField(QStringLiteral("length"), m_proportionalPage);
+    m_proportionalRadius->setRange(0.0001, 1.0e6);
+    m_proportionalRadius->setMinimumWidth(110);
+    m_proportionalRadius->setToolTip(tr("How far from the selection points move along (the wheel changes it while dragging)"));
+    connect(m_proportionalRadius, &QAbstractSpinBox::editingFinished, this, [this, keyboardBack] {
+        m_controller->run(QStringLiteral("proportional.set"), {{"radius", m_proportionalRadius->value()}});
+        updateActions();
+        keyboardBack();
+    });
+    proportionalForm->addRow(tr("Falloff"), m_falloff);
+    proportionalForm->addRow(tr("Radius"), m_proportionalRadius);
+    m_options->addPage(m_proportionalPage);
     const auto brushKey = [this](const QKeySequence& key, auto change) {
         auto* action = new QAction(this);
         action->setShortcut(key);
@@ -1557,6 +1626,7 @@ void MainWindow::updateActions()
         it.value()->setEnabled(
             std::any_of(actions.begin(), actions.end(), [](QAction* a) { return a->isEnabled(); }));
     }
+    m_toolState = toolState();
     if (m_modeSwitch) {
         const bool editing = document.checked_command("mesh.edit");
         const bool sculpting = document.checked_command("mesh.sculpt");
@@ -1575,19 +1645,22 @@ void MainWindow::updateActions()
             tool->setVisible(mesh && !brush);
         for (QAction* tool : std::as_const(m_sculptTools))
             tool->setVisible(sculpting);
-        m_jointItem->setVisible(painting);
-        m_brushItem->setVisible(brush);
+        m_brushForm->setRowVisible(m_joint, painting);
         if (brush) {
             const QJsonObject state =
                 QJsonDocument::fromJson(mishmesh::toQString(mishmesh::brush_state(document)).toUtf8()).object();
             const QSignalBlocker a(m_brushRadius), b(m_brushStrength), c(m_brushSymmetry), d(m_joint);
             m_brushRadius->setValue(int(std::lround(state[QStringLiteral("radius")].toDouble())));
+            m_brushRadiusText->setText(tr("%1 px").arg(m_brushRadius->value()));
             m_brushStrength->setValue(int(std::lround(state[QStringLiteral("strength")].toDouble() * 100)));
+            m_brushStrengthText->setText(tr("%1%").arg(m_brushStrength->value()));
             m_brushSymmetry->setChecked(state[QStringLiteral("symmetry")].toBool());
             const QString tool = state[QStringLiteral("tool")].toString();
             for (QAction* action : std::as_const(m_sculptTools))
-                if (action->isCheckable())
+                if (action->isCheckable()) {
+                    const QSignalBlocker quiet(action);
                     action->setChecked(action->data().toString() == tool);
+                }
             QStringList joints;
             for (const QJsonValue& joint : state[QStringLiteral("joints")].toArray())
                 joints << joint.toString();
@@ -1601,9 +1674,27 @@ void MainWindow::updateActions()
                 m_joint->addItems(joints);
             }
             m_joint->setCurrentIndex(std::min(state[QStringLiteral("joint")].toInt(), int(m_joint->count()) - 1));
+            QString title = tr("Weight Paint");
+            if (sculpting)
+                for (QAction* action : std::as_const(m_sculptTools))
+                    if (action->data().toString() == tool)
+                        title = tr("%1 Brush").arg(action->text());
+            m_options->showPage(m_brushPage, title);
+        } else if (mesh && document.checked_command("mesh.proportional")) {
+            const QJsonObject state = QJsonDocument::fromJson(
+                mishmesh::toQString(mishmesh::proportional_state(document)).toUtf8()).object();
+            const QSignalBlocker a(m_falloff), b(m_proportionalRadius);
+            m_falloff->setCurrentIndex(std::max(0, m_falloff->findData(state[QStringLiteral("falloff")].toString())));
+            if (!m_proportionalRadius->hasFocus())
+                m_proportionalRadius->setValue(state[QStringLiteral("radius")].toDouble());
+            m_options->showPage(m_proportionalPage, tr("Proportional Editing"));
+        } else {
+            m_options->showPage(nullptr, QString());
         }
         for (QAction* tool : std::as_const(m_objectTools))
             tool->setVisible(!mesh);
+        if (m_shelf)
+            m_shelf->refresh();
         for (const auto& [index, id] : {std::pair{0, "mesh.select_points"}, std::pair{1, "mesh.select_edges"},
                                         std::pair{2, "mesh.select_faces"}}) {
             if (document.checked_command(id))

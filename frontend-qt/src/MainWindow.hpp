@@ -143,8 +143,17 @@ private:
     // weights are painted for, and the brush's size, strength and symmetry.
     QList<QAction*> m_sculptTools;
     class QComboBox* m_joint = nullptr;
-    QAction* m_jointItem = nullptr;
-    QAction* m_brushItem = nullptr;
+    // The brush's and proportional editing's state when the tool options were last shown.
+    QString toolState() const;
+    QString m_toolState;
+    class ToolOptions* m_options = nullptr;
+    QWidget* m_brushPage = nullptr;
+    class QFormLayout* m_brushForm = nullptr;
+    class QLabel* m_brushRadiusText = nullptr;
+    class QLabel* m_brushStrengthText = nullptr;
+    QWidget* m_proportionalPage = nullptr;
+    class QComboBox* m_falloff = nullptr;
+    class ValueField* m_proportionalRadius = nullptr;
     class QSlider* m_brushRadius = nullptr;
     class QSlider* m_brushStrength = nullptr;
     class QCheckBox* m_brushSymmetry = nullptr;

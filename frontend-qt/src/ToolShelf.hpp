@@ -1,14 +1,14 @@
 #pragma once
 
+#include "FloatingPalette.hpp"
+
 #include <QPointer>
-#include <QWidget>
 
 class QToolBar;
 
 // The tool shelf (ADR-0031): a translucent palette floating over the views' left edge, below the
-// view label. It's a window of its own, as only a window can be drawn over the views' native
-// surfaces: on macOS a child window on a blurred material, elsewhere a translucent panel.
-class ToolShelf final : public QWidget
+// view label.
+class ToolShelf final : public FloatingPalette
 {
     Q_OBJECT
 
@@ -19,17 +19,19 @@ public:
     QToolBar* toolBar() const { return m_toolBar; }
     // Sizes it to the tools shown and puts it in place again.
     void fit();
+    // After the mode's tools change: shown if it has any, sized to them.
+    void refresh();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
-    void paintEvent(QPaintEvent* event) override;
-    void showEvent(QShowEvent* event) override;
 
 private:
     void reposition();
     void follow();
+    bool hasTools() const;
 
-    QWidget* m_window;
     QPointer<QWidget> m_anchor;
     QToolBar* m_toolBar;
+    // The main window has been shown once.
+    bool m_ready = false;
 };

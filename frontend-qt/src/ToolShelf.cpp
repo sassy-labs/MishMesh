@@ -1,13 +1,7 @@
 #include "ToolShelf.hpp"
 
-#ifdef Q_OS_MACOS
-#include "MacWindow.hpp"
-#endif
-
 #include <QEvent>
 #include <QMargins>
-#include <QPainter>
-#include <QPainterPath>
 #include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -18,7 +12,6 @@ namespace {
 
 // From the anchor's top left corner: clear of the view label above it.
 constexpr QPoint Offset(8, 38);
-constexpr int Radius = 11;
 constexpr QMargins Margins(5, 5, 5, 5);
 // Kept clear below it, above the view's bottom edge.
 constexpr int Bottom = 8;
@@ -26,17 +19,11 @@ constexpr int Bottom = 8;
 } // namespace
 
 ToolShelf::ToolShelf(QWidget* window, QWidget* anchor)
-    : QWidget(window, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus)
-    , m_window(window)
+    : FloatingPalette(window, false)
     , m_anchor(anchor)
     , m_toolBar(new QToolBar(tr("Tools"), this))
 {
     setObjectName(QStringLiteral("ToolShelfWindow"));
-    setAttribute(Qt::WA_TranslucentBackground);
-    setAttribute(Qt::WA_ShowWithoutActivating);
-    // macOS hides tool windows while the app is in the background; this one is part of the
-    // main window.
-    setAttribute(Qt::WA_MacAlwaysShowToolWindow);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(Margins);
     m_toolBar->setObjectName(QStringLiteral("ToolShelf"));
@@ -52,10 +39,6 @@ ToolShelf::ToolShelf(QWidget* window, QWidget* anchor)
     m_window->installEventFilter(this);
     if (m_anchor)
         m_anchor->installEventFilter(this);
-#ifdef Q_OS_MACOS
-    winId();
-    macwindow::paletteChrome(this, Radius);
-#endif
 }
 
 void ToolShelf::fit()
@@ -79,9 +62,23 @@ void ToolShelf::reposition()
         move(m_anchor->mapToGlobal(Offset));
 }
 
+void ToolShelf::refresh()
+{
+    if (m_ready)
+        follow();
+}
+
+bool ToolShelf::hasTools() const
+{
+    const QList<QAction*> actions = m_toolBar->actions();
+    return std::any_of(actions.begin(), actions.end(), [](QAction* a) { return a->isVisible() && !a->isSeparator(); });
+}
+
 void ToolShelf::follow()
 {
-    const bool shown = m_anchor && m_anchor->isVisible() && m_window->isVisible() && !m_window->isMinimized();
+    m_ready = true;
+    // Hidden in a mode without tools (Weight Paint), rather than an empty pill.
+    const bool shown = m_anchor && m_anchor->isVisible() && m_window->isVisible() && !m_window->isMinimized() && hasTools();
     if (shown) {
         fit();
         show();
@@ -90,21 +87,17 @@ void ToolShelf::follow()
     }
 }
 
-void ToolShelf::showEvent(QShowEvent* event)
-{
-    QWidget::showEvent(event);
-#ifdef Q_OS_MACOS
-    // A child window moves with the main window and stays just above it, not above other apps.
-    macwindow::attachChild(this, m_window);
-#endif
-}
-
 bool ToolShelf::eventFilter(QObject* watched, QEvent* event)
 {
     switch (event->type()) {
     case QEvent::LayoutRequest:
-        if (watched == m_toolBar)
-            fit();
+        // A mode's tools shown or hidden. Only once the main window is up (see below).
+        if (watched == m_toolBar) {
+            if (m_ready)
+                follow();
+            else
+                fit();
+        }
         break;
     case QEvent::Move:
     case QEvent::Resize:
@@ -125,22 +118,4 @@ bool ToolShelf::eventFilter(QObject* watched, QEvent* event)
         break;
     }
     return QWidget::eventFilter(watched, event);
-}
-
-void ToolShelf::paintEvent(QPaintEvent*)
-{
-#ifndef Q_OS_MACOS
-    // macOS draws its material behind; elsewhere a translucent panel in the window's colour.
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    QColor fill = palette().color(QPalette::Window);
-    fill.setAlphaF(0.62f);
-    QColor edge = palette().color(QPalette::Text);
-    edge.setAlphaF(0.14f);
-    QPainterPath shape;
-    shape.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), Radius, Radius);
-    painter.fillPath(shape, fill);
-    painter.setPen(QPen(edge, 1));
-    painter.drawPath(shape);
-#endif
 }
