@@ -679,6 +679,13 @@ bool ViewportWindow::event(QEvent* event)
     case QEvent::DragEnter:
     case QEvent::DragMove: {
         auto* drag = static_cast<QDropEvent*>(event);
+        // A glTF file from Finder opens, wherever it's dropped.
+        if (!objectdrag::gltfFile(drag->mimeData()).isEmpty()) {
+            if (m_viewport && (*m_viewport)->set_drop_target(0))
+                scheduleRender();
+            drag->acceptProposedAction();
+            return true;
+        }
         const auto object = objectdrag::decode(drag->mimeData());
         // Image files from Finder drop as textures do: onto the object under the pointer.
         const bool images = !objectdrag::imageFiles(drag->mimeData()).isEmpty();
@@ -712,6 +719,11 @@ bool ViewportWindow::event(QEvent* event)
         auto* drop = static_cast<QDropEvent*>(event);
         if (m_viewport && (*m_viewport)->set_drop_target(0))
             scheduleRender();
+        if (const QString file = objectdrag::gltfFile(drop->mimeData()); !file.isEmpty()) {
+            drop->acceptProposedAction();
+            emit fileDropped(file);
+            return true;
+        }
         const auto object = objectdrag::decode(drop->mimeData());
         const QStringList images = objectdrag::imageFiles(drop->mimeData());
         if (!images.isEmpty() && m_viewport) {

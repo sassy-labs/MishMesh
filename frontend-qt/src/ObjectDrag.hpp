@@ -102,6 +102,20 @@ inline void land(DocumentController& controller, const Dragged& dragged, const Q
     controller.endInteraction();
 }
 
+// The glTF file (.glb or .gltf) among files dragged in from Finder, if any: dropped anywhere on a
+// window, it opens.
+inline QString gltfFile(const QMimeData* data)
+{
+    if (!data || !data->hasUrls())
+        return {};
+    for (const QUrl& url : data->urls()) {
+        const QString suffix = QFileInfo(url.toLocalFile()).suffix().toLower();
+        if (url.isLocalFile() && (suffix == u"glb" || suffix == u"gltf"))
+            return url.toLocalFile();
+    }
+    return {};
+}
+
 // Image files dragged in from Finder: the PNG and JPEG ones (the formats core glTF holds).
 inline QStringList imageFiles(const QMimeData* data)
 {

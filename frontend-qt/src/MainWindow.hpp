@@ -56,6 +56,8 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    // Opens a dropped .glb or .gltf once the drop has returned, after offering to save changes.
+    void openDropped(const QString& path);
     // Centres the toolbar's status panel on the window, between its neighbours.
     void placeStatusPanel();
     class PropertiesPanel* m_properties = nullptr;

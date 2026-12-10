@@ -131,6 +131,8 @@ signals:
     void cornerButtonClicked();
     // Fly mode started or ended.
     void flyingChanged(bool flying);
+    // A .glb or .gltf file was dropped on the view from Finder: the window should open it.
+    void fileDropped(const QString& path);
 
 protected:
     void exposeEvent(QExposeEvent* event) override;

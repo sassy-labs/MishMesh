@@ -448,6 +448,10 @@ void MainWindow::buildMenus()
             ->setShortcuts(keysFor({QKeySequence(Qt::SHIFT | Qt::Key_QuoteLeft), QKeySequence(Qt::Key_AsciiTilde),
                                     QKeySequence(Qt::SHIFT | Qt::Key_AsciiTilde)},
                                    {key(Qt::Key_F, Qt::AltModifier | Qt::ShiftModifier)}));
+        // The views are native windows, so files dropped on them don't reach this window's
+        // dropEvent: they hand on the glTF ones.
+        for (int i = 0; i < 4; ++i)
+            connect(m_viewports->viewport(i), &ViewportWindow::fileDropped, this, &MainWindow::openDropped);
         for (int i = 0; i < 4; ++i)
             connect(m_viewports->viewport(i), &ViewportWindow::flyingChanged, this, [this](bool flying) {
                 if (flying)
@@ -1840,33 +1844,24 @@ bool MainWindow::maybeSave()
     return true;
 }
 
-namespace {
-
-// The glTF file among dropped files, if any.
-QString droppedGltf(const QMimeData* data)
-{
-    for (const QUrl& url : data->urls()) {
-        const QString suffix = QFileInfo(url.toLocalFile()).suffix().toLower();
-        if (url.isLocalFile() && (suffix == u"glb" || suffix == u"gltf"))
-            return url.toLocalFile();
-    }
-    return {};
-}
-
-} // namespace
-
 void MainWindow::dragEnterEvent(QDragEnterEvent* event)
 {
-    if (!droppedGltf(event->mimeData()).isEmpty())
+    if (!objectdrag::gltfFile(event->mimeData()).isEmpty())
         event->acceptProposedAction();
 }
 
 void MainWindow::dropEvent(QDropEvent* event)
 {
-    const QString path = droppedGltf(event->mimeData());
+    const QString path = objectdrag::gltfFile(event->mimeData());
     if (path.isEmpty())
         return;
     event->acceptProposedAction();
+    openDropped(path);
+}
+
+void MainWindow::openDropped(const QString& path)
+{
+    // After the drop returns: asking to save mustn't run inside the platform's drag.
     QTimer::singleShot(0, this, [this, path] {
         if (maybeSave())
             openFile(path);
