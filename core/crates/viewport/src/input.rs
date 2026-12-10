@@ -1454,17 +1454,15 @@ impl Controller {
                     {
                         self.gesture = Gesture::Value { node, handle };
                         self.value_hot = Some(handle);
-                        document.begin_interaction(
-                            if document
-                                .store()
-                                .get(Node::CAMERA, node)
-                                .is_ok_and(|c| c.is_some())
-                            {
-                                "Edit Camera"
-                            } else {
-                                "Edit Light"
-                            },
-                        );
+                        let store = document.store();
+                        let label = if store.get(Node::CAMERA, node).is_ok_and(|c| c.is_some()) {
+                            "Edit Camera"
+                        } else if mishmesh_document::light_of(store, node).is_some() {
+                            "Edit Light"
+                        } else {
+                            "Edit Shape"
+                        };
+                        document.begin_interaction(label);
                         return true;
                     }
                 }
