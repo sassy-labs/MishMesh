@@ -12,10 +12,10 @@ consumer gets its own binding crate in `core/bindings/`, which wraps the core in
 idiom:
 
 ```
-             frontend-qt (C++/Qt)      python scripts / app      web app (later)
-                     │                         │                       │
-   core/bindings/  cxx ──────────────┐    python (PyO3) ───┐      wasm (wasm-bindgen)    c (later, if needed)
-                                     ▼                     ▼            ▼
+             frontend-qt (C++/Qt)      python scripts / app
+                     │                         │
+   core/bindings/  cxx ──────────────┐    python (PyO3) ───┐
+                                     ▼                     ▼
    core/crates/    runtime · viewport · gltf · document · mesh · store      (Qt-free, WASM-compatible)
 ```
 
@@ -23,8 +23,7 @@ idiom:
   its `python` feature, `mishmesh-cxx` embeds `mishmesh-python` (see Inside the app).
 - **WASM compatibility rules for core crates:** no direct `std::thread` (use a cargo feature or an
   executor trait), no file paths (I/O on byte buffers plus a resolver trait for external resources),
-  no OS APIs outside the viewport's surface creation. Exceptions today, to gate before a WASM
-  build: `runtime::files` and `runtime::import::package_file` take paths, and `runtime::occlusion`
+  no OS APIs outside the viewport's surface creation. Exceptions: `runtime::files` and `runtime::import::package_file` take paths, and `runtime::occlusion`
   and `runtime::images` split work over `std::thread::scope`.
 
 ## The Qt bridge: cxx
@@ -97,7 +96,7 @@ frame instead.
 - Hosting CPython and PySide6 for extensions (below).
 
 The frontend **does not** contain selection logic, tool logic, gizmo math, rendering or undo. That
-keeps those features usable without Qt (Python scripts, tests, a later web build) and keeps the C++
+keeps those features usable without Qt (Python scripts, tests) and keeps the C++
 side thin.
 
 ## Python & extensions
@@ -115,10 +114,9 @@ side thin.
   ship our own shiboken6 and PySide6 against it, as Maya, Houdini and Nuke do.
 - Extensions change data only through `mishmesh` commands. PySide6 widgets are views and inputs, never
   a second source of truth.
-- To revisit later: free-threaded CPython versus the GIL. Python callbacks run on the model thread for
-  now.
+- Python callbacks run on the model thread, under the GIL.
 
-### The `mishmesh` module so far (M6)
+### The `mishmesh` module
 
 `core/bindings/python` builds the `mishmesh` extension (PyO3, abi3 for Python 3.10 and newer) with
 maturin. Python reads any table through reflection and changes the document only through commands
@@ -188,8 +186,7 @@ document itself.
   document's revision and the Python command registry's version with what it last saw, and
   refreshes the panels or adds menu entries.
 - Development builds put `frontend-qt/python` and the PySide6 build's site-packages on `sys.path`.
-  Release packages are built without the embedded Python for now (`MISHMESH_PYTHON=OFF`,
-  ADR-0039): bundling a Python runtime, `frontend-qt/python` and PySide6 is left for later.
+  Release packages are built without the embedded Python (`MISHMESH_PYTHON=OFF`, ADR-0039).
 
 ### Animation
 

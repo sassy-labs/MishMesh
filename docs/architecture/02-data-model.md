@@ -57,8 +57,7 @@ pub struct Node {
 
 Together with the store, this gives **runtime reflection**: table name, class, column names and value
 type names (`Read::schema`), and how to show each value (`Hint`: colour, angle, index, optional,
-or an enum's variants as choices; ADR-0020). Docs come later. Reflection is a core requirement, not
-an extra. The bindings (cxx for Qt, Python), generic property editors, serialisation and the undo
+or an enum's variants as choices; ADR-0020). The bindings (cxx for Qt, Python), generic property editors, serialisation and the undo
 history display all work from it.
 
 ### Column value types
@@ -77,11 +76,11 @@ transaction, so an operation like "delete node and drop it from the selection" s
 | Class       | Saved in document | Undoable | Journaled | Examples                                              |
 |-------------|-------------------|----------|-----------|-------------------------------------------------------|
 | `Authored`  | yes               | yes      | yes       | Node, Mesh, Material, Animation …                     |
-| `Session`   | no (maybe a sidecar workspace file) | configurable per table | yes | Selection, active tool, viewport cameras, panel state |
-| `Derived`   | no                | no       | yes       | WorldTransform, Bounds, mesh render form, outliner rows, decoded image pixels |
+| `Session`   | no                | no       | yes       | Selection, edit mode, playback, the shown variant     |
+| `Derived`   | no                | no       | yes       | Outliner rows, the animation pose                     |
 
-Derived tables are written only by systems, through the same transaction and journal machinery. The
-renderer reacts to "world transform changed" just as the transform system reacts to "local TRS changed".
+Derived tables are written only by `Document::update` and `maintain`, through the same transaction
+and journal machinery, so their consumers read their changes like any other.
 
 ## Storage: chunked copy-on-write columns
 
@@ -93,18 +92,17 @@ column: [Arc<Chunk>, Arc<Chunk>, Arc<Chunk>, …]     chunk = N contiguous value
 
 - **Write:** `Arc::make_mut` clones a chunk only when someone else (a snapshot or undo record) still
   shares it. The first write to a chunk in a transaction pays the copy, and later writes to it are free.
-- **Snapshot:** clone the chunk lists, which only copies pointers. Readers on other threads see a
-  consistent, immutable state without locks.
+- **Snapshot:** clone the chunk lists, which only copies pointers. A snapshot is a consistent,
+  immutable state that other threads can read without locks.
 - **Undo and rollback:** a transaction keeps each touched table's state from before its first write
   to it. On commit that state becomes the undo record; on rollback it's put back. Because a table
   state shares every chunk nobody has written to, the record's memory cost is proportional to the
   chunks that changed, not to the document.
 - **Dirty tracking:** each chunk carries the revision of its last write. "What changed since revision
-  R?" becomes a scan over chunk stamps, which bulk consumers such as GPU upload can use without reading
-  the journal row by row.
+  R?" becomes a scan over chunk stamps, without reading the journal row by row.
 
-Chunk size is set per table or column: small (around 64 rows) for document tables, large (around 4 K
-elements or 64 KiB) for mesh element data. Benchmarks will pick the actual numbers.
+Chunk size is set per table (`chunk_rows`, 64 rows for document tables). The polygon form's element
+columns use chunks of 4096 ([04](04-mesh-representation.md)).
 
 ## Relationships, ordering, indexes
 
@@ -124,7 +122,7 @@ elements or 64 KiB) for mesh element data. Benchmarks will pick the actual numbe
   key referenced a deleted row. The store doesn't validate foreign keys on write; a key may point at a
   deleted row.
 - **Queries** are typed Rust iterators over table columns, with index lookups and handle joins. They
-  are not SQL. A small query builder for the bindings comes later.
+  are not SQL.
 
 ## Document schema: glTF mapping
 
@@ -165,11 +163,5 @@ the highest sequence), `EditMode`, `ValueEdit`, `MorphEdit`, `BrushState`, `Prop
 `Playback`, `PoseOverride`, `ShownVariant`, `ViewedScene` and `PhysicsPose`. View cameras belong to
 each `Viewport`, not to a table. **Derived** tables: `OutlinerRow` (the outliner's view model),
 `NodePose` and `PropertyPose` (the animation pose), rebuilt from the journal by
-`Document::update` and `maintain`. Later: `WorldTransform`, `WorldBounds`.
-
-## Why not an off-the-shelf ECS or database?
-
-See [ADR-0004](../adr/0004-custom-columnar-store.md). In short: we need transactions with rollback,
-journaled change capture, cheap snapshots, undo and runtime reflection all working together. `bevy_ecs`,
-`flecs`, SQLite and DuckDB each cover one or two of these. The store is the heart of the application, so
-owning it is worth the cost, as long as we keep it small.
+`Document::update` and `maintain`. World transforms and bounds are computed when needed, not
+stored.

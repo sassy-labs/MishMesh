@@ -1,41 +1,33 @@
-# 03 — Transactions, change tracking, systems & undo
+# 03 — Transactions, change tracking, commands & undo
 
 Decision: [ADR-0005 — transactions + commit journal](../adr/0005-transactions-and-commit-journal.md)
 
-## The problem
-
-Systems (viewport, outliner, properties panel, transform propagation, triangulation) should run only
-when something they depend on changes. Two candidate mechanisms were on the table:
-
-1. **Transactions with commits**, notifying either immediately on each modification or on commit.
-2. **Edit ticks stored with the data** (Bevy-style). Deletions are the weak point: the tick has to
-   survive the row, so rows become tombstones that need garbage collection.
-
-The proposal combines the strengths of both. Change capture is a **commit journal**, a log much like a
-database write-ahead log or change-data-capture feed. Each consumer reads it through its own cursor.
-Ticks are kept only at **chunk** granularity, as a cheap filter for bulk data.
+Every write happens in a transaction. Committing one appends a change set to a **commit journal**,
+a log much like a database's change-data-capture feed, which each consumer (the derived tables, the
+Qt app, Python subscriptions) reads through its own cursor. Chunks also carry the revision of
+their last write, a cheap filter for bulk data ([02](02-data-model.md)).
 
 ## Transactions
 
 ```rust
 let mut tx = store.begin("Move node");     // single writer
-tx.update::<Node>(h).translation(Vec3::new(1.0, 0.0, 0.0));
-let child = tx.insert::<Node>(NodeInit { parent: Some(h), ..default() });
+tx.set(Node::TRANSLATION, h, [1.0, 0.0, 0.0])?;
+let child = tx.insert_row(Node { parent: Some(h), ..Node::default() });
 tx.commit();                               // → ChangeSet appended to the journal
 ```
 
-- **One writer at a time** (the model thread). Readers use snapshots.
+- **One writer at a time** (the model thread).
 - A transaction sees its own writes. Nothing outside it sees them until commit.
 - **Rollback** is cheap: drop the transaction and the original chunks are still there (copy-on-write).
-- Index maintenance and *observers* (below) run inside the transaction, so every commit leaves the
-  store consistent.
+- Index maintenance and delete *observers* (below) run inside the transaction, so every commit
+  leaves the store consistent.
 
 ## The change set
 
 ```
 ChangeSet {
   revision:  u64                 // global, strictly increasing
-  origin:    Command(id) | Undo | Redo | Script | Load | System(id)
+  origin:    Edit | Undo | Redo
   label:     "Move node"
   tables: [ TableChanges {
       table:     TableId,
@@ -43,17 +35,15 @@ ChangeSet {
       deleted:   [RowRef],       // rows are freed for real; generations protect stale handles
       updated:   [(RowRef, ColumnMask)],
   } ],
-  bulk: [ ColumnRanges { table, column, ranges } ]   // coarse records for mesh-scale data
 }
 ```
 
-- **Row-level** records for document-sized tables, so a consumer knows exactly which node moved and
-  which columns changed.
-- **Range-level** records for bulk data (planned; today every change is a row record). Moving a
-  million vertices will produce one range record, not a million row records.
+- **Row-level** records, so a consumer knows exactly which node moved and which columns changed.
+  Bulk data (accessor values, a mesh's polygon form) is a single value in its row, so editing a
+  mesh is one row record.
 - Change sets hold **net** changes: a row inserted and deleted in the same transaction doesn't
   appear. They're computed at commit by comparing each touched table's before and after states over
-  the rows the transaction touched. Today `origin` is `Edit`, `Undo` or `Redo`.
+  the rows the transaction touched.
 - A consumer that needs the *old* values of deleted or updated rows can take the snapshot from before
   the commit, which is cheap because of copy-on-write. Change sets don't duplicate values.
 
@@ -75,14 +65,14 @@ journal:  [cs#41][cs#42][cs#43][cs#44] …            append-only, in commit ord
 
 ## Two notification contracts
 
-You asked for "notify immediately on modification *or* on commit". Both make sense, but for different
-audiences, so they get different contracts:
+Code that has to react inside a transaction and code that reacts to finished changes get different
+contracts:
 
 | | **Observers** (in-transaction) | **Subscribers** (post-commit) |
 |---|---|---|
-| Runs | synchronously, during the transaction | after commit, when the consumer drains its cursor |
+| Runs | synchronously, when a row is deleted in the transaction | after commit, when the consumer drains its cursor |
 | Sees | uncommitted state; can write within the same transaction | committed state only; writes start a *new* transaction |
-| For | invariants and cascades: deleting a node deletes its children and removes it from the selection; index upkeep; validation | systems, UI view-models, viewport, frontends, Python subscriptions |
+| For | cascades: deleting a node deletes its children and removes it from the selection | derived tables, UI view-models, viewport, frontends, Python subscriptions |
 | Who | core code only; deterministic, no I/O, never crosses the FFI | anyone, including the Qt app (cxx bridge) and Python |
 | Analogy | database triggers | change-data-capture |
 
@@ -108,34 +98,10 @@ should see **one** step. So these two are decoupled:
 - **Undo** is a commit of its own. It swaps those states in and emits the inverse change set (computed
   the same way as a commit's, so insert ↔ delete and update stays update), with `origin: Undo`.
   Restored chunks are stamped with the undo's revision, so bulk consumers notice them too. Every
-  system and frontend then updates through the normal journal path, with no special undo handling
+  consumer then updates through the normal journal path, with no special undo handling
   anywhere else. The state that undo replaced becomes the redo record.
-- Only `Authored` tables (and Session tables marked undoable) record undo data. Derived tables are
-  recomputed by their systems from the journal entry that the undo produced.
-
-## Systems & the scheduler
-
-```rust
-struct WorldTransformSystem;
-impl System for WorldTransformSystem {
-    fn describe(&self) -> SystemDesc {
-        SystemDesc::new("world_transform")
-            .triggers::<Node>(cols![parent, translation, rotation, scale])
-            .reads::<Node>()
-            .writes::<WorldTransform>()
-    }
-    fn run(&mut self, changes: &Changes, ctx: &mut SystemCtx) { /* incremental update */ }
-}
-```
-
-- Systems declare their **triggers** (journal filters), what they **read**, and the **derived tables
-  they write**. The scheduler orders them topologically by writes and reads. The renderer's extraction
-  depends on `WorldTransform`, so it runs after the transform system.
-- A scheduler **tick** happens after a command commits, or once per frame during interaction. It drains
-  pending change sets, runs the triggered systems in order (each derived write is a transaction with
-  its own journal entry), then wakes the frontends.
-- Later, systems whose write sets don't overlap can run in parallel on snapshots. The API is designed
-  for this, but the first implementation runs them in sequence.
+- Only `Authored` tables record undo data. Derived tables are rebuilt from the journal entry that
+  the undo produced.
 
 ## Commands
 
@@ -166,7 +132,7 @@ pub trait Command: Send + Sync + 'static {
   in edit mode); Add Empty adds under the active node; Camera From View takes the view's eye and
   direction (ADR-0046).
 
-## Implementation status (M1)
+## Where it lives
 
 `mishmesh-store` implements tables, generational handles, chunked copy-on-write columns with chunk
 stamps, transactions with rollback, net change sets, the journal with filtered cursors and resync,
@@ -175,6 +141,5 @@ ordered relations (`OrderKey`, `rows_by_ordered`) and `#[derive(Table)]` with wh
 inserts and reads. A property test checks random sequences of all of these, including cascades and
 index consistency, against a reference model (`core/crates/store/tests/model.rs`).
 
-Commands are in `mishmesh-runtime`, and reflection covers enum variants (as choices). Not yet:
-observers for inserts and updates, docs in reflection, range records for bulk data, and the
-system scheduler (`mishmesh-runtime` rebuilds its derived tables in `Document::maintain`).
+Commands, the undo stack's interactions and the derived tables (`Document::update` and `maintain`)
+are in `mishmesh-runtime`.

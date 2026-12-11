@@ -9,10 +9,6 @@ Decision: [ADR-0007 — wgpu viewport in the core](../adr/0007-wgpu-viewport-in-
   windows). wgpu's GL/GLES backend is **compiled out** (feature disabled), so OpenGL is never
   used, not even as a fallback.
 - Shaders are written in **WGSL**.
-- **Dawn** was considered. It is an excellent implementation, but it is C++, heavy to build, and would
-  sit awkwardly in a Rust core. wgpu and Dawn implement the same WebGPU semantics and WGSL, so shaders
-  and render code would carry over if we ever had to switch. (wgpu-native even exposes the standard
-  `webgpu.h`.)
 
 ## Surfaces: the Qt app provides a window, the core renders into it
 
@@ -32,14 +28,12 @@ input events                   ──►  Viewport::input(event)  → tools, giz
 - **Qt:** the viewport widget wraps a `QWindow` through `QWidget::createWindowContainer`, which is the
   most reliable way to get a native surface on every platform. Native **Wayland** isn't supported:
   vcpkg's Qt is built with `xcb` only, so on a Wayland desktop the app runs under XWayland.
-- **Web (later):** a WASM binding could hand wgpu an HTML canvas and use the browser's WebGPU. The
-  renderer needs no changes for that, as long as it sticks to the WebGPU feature set.
 - **Many viewports, one `wgpu::Device`.** GPU resources (meshes, textures, materials) are shared across
   viewports. Each viewport owns its camera, overlays and render targets.
 
-### Current state (M0)
+### Platforms
 
-- **macOS works.** `frontend-qt`'s `ViewportWindow` is a `QWindow` with `QSurface::MetalSurface`,
+- **macOS:** `frontend-qt`'s `ViewportWindow` is a `QWindow` with `QSurface::MetalSurface`,
   embedded through `createWindowContainer`. Its `winId()` (the `NSView*`) goes through the bridge as a
   `SurfaceHandle { AppKit, window }`. The core creates the surface, picks an sRGB format, and clears
   to the viewport background on expose, resize, device-pixel-ratio change and `requestUpdate()`.
@@ -47,23 +41,22 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   viewport. `Gpu::new()` is `async` for WASM; the cxx binding blocks on it with `pollster`.
 - **Headless Qt platforms** (`offscreen`, `minimal`) never get a viewport. Their window IDs aren't
   native views, so the app shows a placeholder instead and doesn't open a GPU device.
-- **Windows works.** The same `QWindow`, with `QSurface::Direct3DSurface`; its `winId()` is the
+- **Windows:** the same `QWindow`, with `QSurface::Direct3DSurface`; its `winId()` is the
   `HWND`, passed as `SurfaceHandle { Win32, window }`. The `Gpu` uses only DX12 there: Vulkan
   drivers can refuse to present to Qt's Direct3D windows, which have no redirection bitmap.
-- **Linux works on X11**, under XWayland too. The `QWindow` keeps its default surface type; its
+- **Linux:** X11, and XWayland. The `QWindow` keeps its default surface type; its
   `winId()` is the `xcb_window_t` and Qt's `QX11Application` native interface gives the
   `xcb_connection_t*`, passed together as `SurfaceHandle { Xcb, window, display }`. The `Gpu` uses
   Vulkan there.
-- **Not yet:** native Wayland. vcpkg's Qt is built without `qtwayland`, so Qt always picks `xcb`.
 
-### Current state (M4)
+### What the viewport draws
 
 - **Drawing the document:** the viewport draws the shown scene (the default scene, else the first)
   with glTF metallic-roughness: base colour, metallic-roughness, normal, occlusion and emissive
   textures; vertex colours; two UV sets; sampler wrap and filter modes; OPAQUE, MASK and BLEND (sorted
   back to front); double-sided materials; and all seven primitive modes (strips, fans and loops
-  become lists; lines and points draw unlit). 4× MSAA with a depth buffer. Since M8 also texture
-  transforms (per texture slot, in the material uniform, with their texCoord overrides), emissive
+  become lists; lines and points draw unlit). 4× MSAA with a depth buffer. Also
+  texture transforms (per texture slot, in the material uniform, with their texCoord overrides), emissive
   strength (scaling the emissive colour), and unlit materials (base colour × vertex colour ×
   texture, without lighting or tone mapping). Texture rotation turns the way Khronos'
   TextureTransformTest sample and three.js do; read literally, the extension README's GLSL turns the
@@ -87,7 +80,7 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   The shader combines them as the glTF Sample Viewer does, including its multiple-scattering
   energy compensation, and applies occlusion textures to this light. The background is flat
   grey unless View → Environment Background draws the environment behind the scene (see
-  Environment images). Rotating the environment isn't supported yet.
+  Environment images).
 - **Caching:** each frame re-extracts the scene from the store. GPU meshes, textures, samplers and
   material bind groups are cached by the `Arc`s of their source data (entries hold those `Arc`s, so
   addresses can't be reused while cached), and evicted when a frame doesn't use them. The caches,
@@ -149,7 +142,7 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   promote to, so no edit is needed to look. Islands come from `mishmesh_mesh::polygon::uv`;
   clicks select them, drags run `uv.translate` inside one interaction.
 - **Picking:** a CPU ray cast against the drawn triangles (two-sided, in each node's local space),
-  nearest hit wins. Fine for now; a BVH or GPU ID buffer comes when scenes get big.
+  nearest hit wins, with no acceleration structure.
 - **Transform gizmo:** sits at the active node's world origin and keeps a constant size on screen.
   G, R and S (Blender's grab, rotate and scale keys; or the toolbar) switch between three modes;
   it can't be switched mid-drag.
@@ -170,8 +163,7 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   "Scale"), so it undoes as one step, and Esc rolls it back. Move deltas are mapped into the
   parent's space, so parented nodes follow the pointer. Ctrl snaps drags (moves to the grid
   step, turns to 5°, scale to tenths; with Shift a tenth of each). Global or Local orientation
-  (`,`): Local follows the active node's axes, or in edit mode the selection's normal. Not yet:
-  view orientation.
+  (`,`): Local follows the active node's axes, or in edit mode the selection's normal.
 - **Ground grid:** a large quad on the y = 0 plane around the orbit target, with anti-aliased lines
   computed in the fragment shader (`grid.wgsl`). Cells are powers of ten that follow the zoom: 1
   unit at a camera distance of 8, with the finer level fading out as the next one takes over.
@@ -249,8 +241,7 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   one draw item per instance, at the node's world transform times the instance's translation ×
   rotation × scale, and none for the mesh itself, as the extension says. Selection highlight,
   picking (any instance selects the node) and framing follow from that. Each instance is its own
-  draw call for now; real instanced draws (one call, an instance buffer) are a later
-  optimisation for large counts.
+  draw call.
 - **Shader variants** (ADR-0018; `variants.rs`): `pbr.wgsl` has `#if FEATURE` / `#else` /
   `#endif` blocks, which a small preprocessor resolves per *feature set* (the PBR material
   extensions a material uses that need textures or code of their own). Each variant has its own
@@ -329,7 +320,7 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   - Each primitive's splats go into a storage buffer once: centre, opacity, rotation, scale, and
     the harmonic coefficients up to the highest degree the primitive has in full.
   - Each frame they're sorted back to front by view depth on the CPU, which is fine for moderate
-    counts. A GPU radix sort can come later.
+    counts.
   - They're drawn as one instanced quad per splat after the opaque surfaces and the grid, with
     depth testing but no depth writes, in premultiplied alpha.
   - The vertex shader projects the 3D covariance (view × model × rotation × scale) through the
@@ -353,39 +344,36 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   normals and the UV set the material's tangent frame reads (its bitangent sign flipped for
   glTF's downward V). Without vertex normals, the frame comes from screen-space derivatives, as
   the glTF Sample Viewer's fallback does.
-- **Not yet:** a second set of joints and weights (`JOINTS_1`/`WEIGHTS_1`) and morphed tangents
-  (morph targets' `TANGENT` deltas), and decoding textures off the UI thread.
+- **Limits:** only the first set of joints and weights (`JOINTS_0`/`WEIGHTS_0`) skins, morph
+  targets' `TANGENT` deltas aren't applied, and textures decode on the UI thread.
 
 ## Frame flow
 
 ```
-store snapshot ──► extract (every frame) ──► GPU scene ──► passes ──► surface
+document ──► extract (every frame) ──► GPU scene ──► passes ──► surface
                      │                           │
                      │ WorldTransform, meshes,   │ buffers, textures, bind groups
                      │ Material, Selection, ...  │ cached by their source data's Arcs
 ```
 
-- **Extraction:** today each frame re-extracts the shown scene, and GPU resources are cached by
-  their source data's `Arc`s (see Caching). The target design is a system
-  ([03](03-transactions-and-change-tracking.md)) that drains a journal cursor and updates only
-  the GPU resources whose source rows changed.
+- **Extraction:** each frame re-extracts the shown scene, and GPU resources are cached by their
+  source data's `Arc`s (see Caching).
 - **Render on demand.** A frame is drawn only when something visible changed, or while playback or
   interaction is running. An idle editor uses almost no GPU.
-- **Threading:** rendering starts on the model/UI thread, which is simplest. Snapshots let us move it
-  to a render thread later without changing the API.
+- **Threading:** rendering runs on the model/UI thread.
 
 ## Shading
 
 - **glTF PBR metallic-roughness**, implemented to the spec's reference BRDF (appendix B), so what you
   see matches conformant engines and viewers. Image-based lighting comes from a default environment
-  (a procedural studio; see the current state above), plus the document's punctual lights.
-- **Tone mapping:** Khronos PBR Neutral, the only operator for now. Colour factors are
+  (a procedural studio; see Image-based lighting above), plus the document's punctual lights.
+- **Tone mapping:** Khronos PBR Neutral. Colour factors are
   linear. Base colour and emissive textures are sampled as sRGB.
 - **Overlays:** grid; selection tint and rim; gizmos; wireframe over surfaces, wireframe-only
   shading and a UV checker (View menu); edit-mode points, edges and the selected faces' tint;
   light, camera and collider drawings (`lights.rs`, `cameras.rs`, `colliders.rs`) and their edit
   handles (`handles.rs`, ADR-0027); brush rings (`brushes.rs`); the navigation cube and HUD
-  (`hud.rs`). Not yet: face dots, normals display.
+  (`hud.rs`).
 - **Navigation:** turntable or arcball orbiting (ADR-0056) and fly mode (`fly.rs`, ADR-0057).
 - **Baking:** ambient occlusion and thickness are traced on the GPU (`occlusion.rs`,
   `occlusion.wgsl`, ADR-0028).
@@ -399,8 +387,6 @@ pulling). WebGPU allows read-only storage buffers in the vertex stage. As a resu
 - No compaction or repacking while editing. A slot's position on the CPU is its position on the GPU.
 - Changed chunks are found by comparing each chunk's `Arc` with the one last uploaded, and only those
   byte ranges are uploaded with `queue.write_buffer`.
-- (Planned) Corner-domain attributes (UVs, split normals) drawn by treating *corners* as GPU
-  vertices of the triangulated faces, positions fetched through `corner.point`. Today the edit
-  overlay draws points and edges, and selected faces are triangulated on the CPU.
+- The edit overlay draws points and edges this way; selected faces are triangulated on the CPU.
 
 Object-mode rendering uses the derived primitive form, with ordinary vertex and index buffers.

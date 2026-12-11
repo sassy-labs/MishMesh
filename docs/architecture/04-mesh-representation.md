@@ -21,12 +21,12 @@ points, edges, and attributes on points, edges, faces or corners. So every `Mesh
    the same values, using the encoding hints, but not necessarily the same bytes.
 2. **Promote** (entering edit mode, or the first topology edit). Build the polygon form: weld vertices
    that share a position into points, move the per-vertex attributes that differ at seams onto corners,
-   and turn triangles into faces. Optionally rebuild quads with a heuristic that pairs triangles.
-   **Promotion is where exact round-trip stops being guaranteed**: vertex order and count may change on
-   export. Promotion is explicit in the UI and undoable.
-3. **Edit.** The polygon form is authoritative. A derive system rebuilds the primitive form
-   incrementally: it triangulates faces, splits points wherever corner attributes differ, and groups
-   faces by material slot into primitives.
+   and turn triangles into faces, then pair triangles into quads. **Promotion is where exact
+   round-trip stops being guaranteed**: vertex order and count may change on export. Promotion is
+   its own undo step.
+3. **Edit.** The polygon form is authoritative. Every edit derives the primitive form again in the
+   same transaction: it triangulates faces, splits points wherever corner attributes differ, and
+   groups faces by material slot into primitives.
 4. **Export.** Writes the primitive form (File → Export… can add MikkTSpace tangents, ADR-0034).
    **Save** (native) also stores the polygon form, in the private `MISHMESH_editable_mesh` mesh
    extension (see Native save below).
@@ -51,38 +51,21 @@ a domain: `uv0` is a `Vec2` column on `Corner`, joint weights are columns on `Po
 delta columns on `Point`. A mesh's polygon form is a small relational database living inside the larger
 one.
 
-## Storage: why not a piece table
+## Storage: slot columns
 
-The initial idea was to put mesh attributes in a **piece table** so insertions and deletions are cheap.
-I disagree, and this is the main pushback in this round:
+Mesh element tables use the same **slot columns** as every other table: an insert takes a free slot,
+a delete frees its slot, and nothing ever shifts. Storage is **chunked copy-on-write**
+([02](02-data-model.md)). So:
 
-1. **A piece table makes positional inserts cheap, but meshes don't need positional inserts.** Faces
-   refer to points by *index*. Inserting a point at position *k* shifts the logical index of every point
-   after it, so every face that references one of them has to be rewritten. That's O(n) again, which
-   is exactly the cost the piece table was supposed to avoid. If references used stable IDs instead of
-   positions, there'd be no reason to insert in the middle: you would just append.
-2. **The real "insert in the middle" cases in mesh editing are local.** Splitting an edge inserts a
-   corner into *one face's* corner cycle, and adding an edge inserts into *one point's* edge fan. Linked
-   cycles (`next`/`prev`, disk and radial links) handle these in O(1) without shifting anything globally.
-3. **Random access and GPU upload get worse.** A piece table needs O(log pieces) per lookup and isn't
-   contiguous, while GPU buffers and SIMD loops want contiguous spans.
-4. **Its other big benefit, cheap undo through immutable original and add buffers, we already get**
-   from chunked copy-on-write columns ([02](02-data-model.md)).
-
-**Proposal:** mesh element tables use the same **slot columns** as every other table: append to a free
-slot, delete by freeing the slot (the generation bump makes stale handles detectable), never shift
-positions. Storage is **chunked copy-on-write**. This gives:
-
-- O(1) insert and delete, and indices that stay stable while editing.
-- Cheap undo (retained chunks) and snapshots (render thread, autosave).
-- Chunk-level dirty stamps, so GPU uploads can be partial ([06](06-rendering.md)).
-- Contiguous spans inside each chunk, which suit SIMD and parallel iteration.
-- **Compaction** (removing holes, reordering for vertex cache locality) only on export or save, or when
-  the fill ratio drops below a threshold.
-
-A piece table is still worth keeping in mind for **ordered byte streams that users edit in the middle**,
-such as an embedded script or text editor, or raw byte-level edits of preserved binary blobs. None of
-those are on the near-term roadmap.
+- Inserts and deletes are O(1), and element indices stay stable while editing. The local
+  insertions of mesh editing (splitting an edge adds a corner to one face's cycle, a new edge joins
+  one point's fan) are linked-cycle updates (`next`/`prev`, disk and radial links), not shifts.
+- Undo keeps the old chunks, and copying a polygon form copies chunk pointers.
+- Each chunk's `Arc` tells whether it changed, so the edit-mode overlay re-uploads only changed
+  chunks ([06](06-rendering.md)).
+- Each chunk is a contiguous span, which suits SIMD and GPU upload.
+- Holes are removed only when the form is written out: native save numbers live elements from
+  zero.
 
 ## Primitive form storage
 
@@ -94,16 +77,16 @@ element kind) lets export reproduce a comparable encoding. Morph target accessor
 sparse when that's smaller, whatever the file had (ADR-0038). File → Export… can add MikkTSpace
 `TANGENT`s where a material needs them; tangents are never stored (ADR-0034).
 
-## Current state
+## Implementation
 
-Decided in [ADR-0013](../adr/0013-polygon-form-per-mesh-value.md).
+See [ADR-0013](../adr/0013-polygon-form-per-mesh-value.md).
 
 - **Storage:** `mishmesh_mesh::polygon::PolygonMesh`, a per-mesh value stored in
   `Mesh::POLYGONS` (`Option<Polygons>`, a shared `EditableMesh`: the polygon form plus what each
   material slot means). Element tables are slot columns with free lists, in copy-on-write chunks of
   4096 elements, created on first use. Ids are local slot indices that stay put. Cloning copies
-  chunk pointers; an unchanged chunk is still the same `Arc`, which is how GPU mirrors will find
-  what changed. Selection is a flag column per domain (point, edge, face), plus an optional soft
+  chunk pointers; an unchanged chunk is still the same `Arc`, which is how the edit-mode overlay
+  finds what changed. Selection is a flag column per domain (point, edge, face), plus an optional soft
   amount per point (ADR-0055).
 - **Topology:** BMesh-style as above: points hold one disk edge, edges link into both endpoints'
   disk cycles and hold one radial corner, corners link next/prev in their face and around their
@@ -231,7 +214,6 @@ Decided in [ADR-0013](../adr/0013-polygon-form-per-mesh-value.md).
   weights are `JOINTS_0`/`WEIGHTS_0` point attributes (ADR-0030).
 - **Typed values:** modal tools take typed values (`5cm`, `0.1*2`), and commands with parameters
   can be adjusted after they ran (Adjust Last Operation, ADR-0049).
-- **Not yet:** edge slide; corner value interpolation for inset.
 
 ## Core glTF primitive modes
 

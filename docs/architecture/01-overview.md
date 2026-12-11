@@ -14,14 +14,14 @@
 - **Data-oriented core.** State lives in typed, columnar, queryable tables. Behaviour lives in systems
   that read tables and react to changes.
 - **A Qt app on a headless core.** Qt 6 Widgets is the only frontend. The core never depends on Qt:
-  it is a plain Rust library that binding crates wrap for each consumer: the Qt app now, a standalone
-  Python module, and possibly a WASM build for a simplified web app later
+  it is a plain Rust library that binding crates wrap for each consumer: the Qt app and a standalone
+  Python module. Core crates stay WASM-compatible
   ([ADR-0011](../adr/0011-bindings-as-leaf-crates-cxx-for-qt.md)).
 - **Cross-platform, Windows first-class.** No OpenGL. The viewport runs on WebGPU (Vulkan / Metal / DX12).
 - **Extensible by users.** Python scripts through the `mishmesh` module, and UI extensions as PySide6
   widgets, similar to Blender add-ons ([ADR-0008](../adr/0008-python-and-pyside6-extensions.md)).
 
-### Non-goals (for now)
+### Non-goals
 
 - Offline rendering, node-based shading, physics beyond rigid bodies (which Rapier simulates,
   [ADR-0029](../adr/0029-physics-rigid-bodies-and-simulation.md)), video editing, sculpting at
@@ -37,20 +37,20 @@
 ## Layering
 
 ```
- ┌───────────────────────────────────────┐   ┌────────────────────┐   ┌──────────────────┐
- │ frontend-qt   (C++20, Qt 6 Widgets)    │   │ Python scripts     │   │ web app (later)  │
- │  widgets, docking, menus, input,       │   │ (standalone or in  │   │                  │
- │  surfaces, CPython + PySide6 host      │   │  the app)          │   │                  │
- └───────────────────┬───────────────────┘   └─────────┬──────────┘   └────────┬─────────┘
- ┌───────────────────┴───────────────────┐   ┌─────────┴──────────┐   ┌────────┴─────────┐
- │ bindings/cxx   cxx bridge              │   │ bindings/python    │   │ bindings/wasm    │
- │  (generated <mishmesh_core/lib.h>)     │   │  PyO3 (M6)         │   │  (later)         │
- └───────────────────┬───────────────────┘   └─────────┬──────────┘   └────────┬─────────┘
- ┌───────────────────┴─────────────────────────────────┴───────────────────────┴─────────┐
+ ┌───────────────────────────────────────┐   ┌────────────────────┐
+ │ frontend-qt   (C++20, Qt 6 Widgets)    │   │ Python scripts     │
+ │  widgets, docking, menus, input,       │   │ (standalone or in  │
+ │  surfaces, CPython + PySide6 host      │   │  the app)          │
+ └───────────────────┬───────────────────┘   └─────────┬──────────┘
+ ┌───────────────────┴───────────────────┐   ┌─────────┴──────────┐
+ │ bindings/cxx   cxx bridge              │   │ bindings/python    │
+ │  (generated <mishmesh_core/lib.h>)     │   │  PyO3              │
+ └───────────────────┬───────────────────┘   └─────────┬──────────┘
+ ┌───────────────────┴─────────────────────────────────┴─────────────────────────────────┐
  │ mishmesh-runtime   commands, undo stack, selection & tools, physics (Rapier), bakes   │
  ├──────────────┬──────────────┬──────────────┬──────────────────────────────────────────┤
  │ document     │ mesh         │ gltf         │ viewport (wgpu)                          │
- │ glTF-shaped  │ polygon +    │ import /     │ extract → GPU scene → render graph       │
+ │ glTF-shaped  │ polygon +    │ import /     │ extract → GPU caches → passes            │
  │ schema       │ primitive    │ export       │                                          │
  ├──────────────┴──────────────┴──────────────┴──────────────────────────────────────────┤
  │ mishmesh-store     tables, columns, handles, indexes, transactions, change journal,    │
@@ -79,14 +79,13 @@ no tombstones left in the tables. Undo is built from the same records. See
 **Snapshots.** Column data lives in fixed-size chunks behind reference counts and is copied on write. A
 snapshot costs about as much as copying pointers. This gives undo cheap access to old data, lets
 background readers (renderer, autosave, exporter) see a consistent state without locks, and gives
-chunk-level dirty tracking for GPU uploads. Today only undo uses this; no reader takes a snapshot
-yet.
+chunk-level dirty tracking: the edit-mode overlay re-uploads only the chunks that changed. No
+reader takes a snapshot on another thread yet.
 
-**Systems.** A system declares the tables and columns it reads, the derived tables it writes, and which
-journal changes trigger it. The scheduler runs systems after commits in dependency order. Examples:
-world-transform propagation, mesh triangulation, bounds, outliner view-model, viewport extraction.
-The scheduler isn't built yet: `Document::update` (and `maintain`) reads the journal and rebuilds
-the derived tables (`OutlinerRow`, `NodePose`, `PropertyPose`) directly.
+**Derived tables.** `Document::update` (and `maintain`) reads the journal after commits and
+rebuilds the derived tables it affects: `OutlinerRow` (the outliner's view model), and `NodePose`
+and `PropertyPose` (the animation pose). An edited mesh's primitives are derived in the same
+transaction as the edit ([04](04-mesh-representation.md)).
 
 **Commands.** Every user-facing mutation is a named, parameterised, reflectable command, much like
 Blender operators. Menus, shortcuts, the Python API, macro recording and the undo history all work at
@@ -97,26 +96,21 @@ surface handle (an `NSView` on macOS, an `HWND` on Windows, an XCB window on X11
 forwards input events. Tools and gizmos run in the core, so they work the same from Python and
 tests, and a web build could render into a canvas. See [06](06-rendering.md).
 
-## Process & threading model (initial)
+## Process & threading model
 
-- **One writer.** Only one transaction is open at a time, on the *model thread*. To begin with this is
-  the Qt UI thread, which keeps the bridge and Qt integration simple.
-- **Many readers (planned).** Long-running reads (rendering, export, autosave, heavy derived
-  computations) are meant to work on snapshots, on other threads if needed, and hand results back
-  as derived-table writes or command results. Today rendering and export run on the model thread.
+- **One writer.** Only one transaction is open at a time, on the *model thread*, which is the Qt UI
+  thread.
+- **Rendering and export** run on the model thread too. Snapshots would let them read on other
+  threads, but nothing does yet.
 - **Background tasks.** Long jobs (baking ambient occlusion or thickness, converting images) are a
   bridge `Task`. The job copies what it needs on the model thread, works on other threads
   (runtime's `occlusion` and `images` split the work with `std::thread::scope`), and
   `Task::finish` writes the result on the model thread as one undo step. The frontend polls
   `progress()` and `finished()`; dropping a task cancels it. Direct threads in core crates are an
-  exception to the WASM rules ([05](05-frontend-boundary.md)) that a WASM build will need to gate.
+  exception to the WASM rules ([05](05-frontend-boundary.md)).
 - **Notification is pull.** After its own calls, and when the event loop goes idle, the Qt app
-  calls `Document::update()`, which drains the core's journal cursor. A "wake" callback for commits
-  made on other threads is planned. The core never calls into app code in the middle of a
-  transaction.
-
-This lets us move rendering, and later the whole model, off the UI thread without changing the API
-shape.
+  calls `Document::update()`, which drains the core's journal cursor. The core never calls into
+  app code in the middle of a transaction.
 
 ## Where things live
 
