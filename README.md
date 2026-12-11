@@ -9,6 +9,55 @@ not an export target. Every feature is judged by whether it helps make assets fo
 > glTF import and export, a PBR viewport, polygon modelling, animation, Python scripting and glTF's
 > extensions. [`docs/open-questions.md`](docs/open-questions.md) lists what still needs a decision.
 
+## glTF support
+
+- **glTF 2.0** in full: `.gltf` and `.glb` open and save. The Khronos sample models round-trip and
+  pass the Khronos validator in the conformance run.
+- **glTF 2.1, early support** for the Khronos draft
+  ([ADR-0062](docs/adr/0062-gltf-2-1-draft.md)): GLBv3
+  containers, buffers in named chunks, `files` and aliases, external assets (merged into the
+  document on open), the core `visible` property, and textures on any UV set. `minVersion` 2.1
+  opens, and File → Export… can write GLBv3. The draft isn't ratified, so this follows it as it changes.
+
+### Extensions
+
+| Area | Extensions |
+|------|------------|
+| Materials | `KHR_materials_emissive_strength`, `_unlit`, `_ior`, `_specular`, `_clearcoat`, `_sheen`, `_transmission`, `_volume`, `_iridescence`, `_anisotropy`, `_dispersion`, `_diffuse_transmission`, `_variants`; `KHR_materials_pbrSpecularGlossiness` (converted to metallic-roughness on open) |
+| Textures | `KHR_texture_transform`, `KHR_texture_basisu` (KTX2), `EXT_texture_webp` |
+| Geometry | `KHR_mesh_quantization`, `EXT_mesh_gpu_instancing`, `KHR_gaussian_splatting` |
+| Compression | `EXT_meshopt_compression`, `KHR_meshopt_compression`, `KHR_draco_mesh_compression`: decoded on open, and written by File → Export…, with KTX2 textures |
+| Scene | `KHR_lights_punctual`, `KHR_node_visibility`, `KHR_node_selectability`, `KHR_node_hoverability`, `KHR_xmp_json_ld` |
+| Animation | `KHR_animation_pointer` |
+| Physics | `KHR_physics_rigid_bodies`, `KHR_implicit_shapes` (simulated with Rapier) |
+| Kept as is | `KHR_interactivity`: graphs open and save unchanged, not run yet |
+
+Every supported extension is typed document data: shown in the viewport, edited in the inspector,
+and saved back. Native saves keep editing data in `MISHMESH_editable_mesh`, `MISHMESH_tables` and
+`MISHMESH_timeline`, and are still valid glTF.
+
+## Features
+
+- **Viewport**: glTF's reference PBR, image-based lighting and HDR environments, PBR Neutral tone
+  mapping, one, two or four views, orthographic views, a navigation cube, looking through cameras,
+  fly mode, and lights and cameras drawn and edited in place.
+- **Scene editing**: outliner with drag-to-reparent, an inspector built from the document's tables,
+  a content browser of materials, textures, meshes, scenes and more, move/rotate/scale gizmos with
+  typed amounts, copy and paste between documents, several windows, and full undo.
+- **Modelling** on an editable polygon form: primitives, extrude, inset, loop cut, bevel, subdivide,
+  decimate, knife and bisect, merge and dissolve, proportional editing and soft selection, box and
+  paint selection, and sculpting brushes.
+- **UVs and baking**: a UV editor with islands and packing, generated UV sets, MikkTSpace tangents,
+  and ambient occlusion and thickness baked by ray tracing.
+- **Animation**: playback, a timeline and dope sheet, keyframe editing, skinning and weight paint,
+  morph targets (sparse on export), cleaning keys and retargeting.
+- **Physics**: rigid bodies and colliders as glTF data, simulated in the viewport.
+- **Export**: compressed copies (meshopt, Draco, KTX2), partial export, converting images,
+  and removing unused objects or extensions.
+- **Python**: a standalone `mishmesh` module and an embedded interpreter with a console, scripted
+  commands, extension tables and PySide6 panels.
+- **Platforms**: macOS, Windows and Linux.
+
 ## How it was made
 
 MishMesh is written with an LLM coding assistant. The direction, the design decisions and the review
@@ -22,10 +71,6 @@ down as [ADRs](docs/adr/README.md), so the reasoning behind the code can be read
 We want MishMesh to be a useful tool in the glTF ecosystem, and we'd like to hear from you. Feedback,
 feature requests and bug reports are welcome as [issues](https://github.com/sassy-labs/MishMesh/issues).
 We'll try to work in what fits the project's aim.
-
-MishMesh reads and writes glTF 2.0. It also opens parts of the glTF 2.1 draft: GLBv3 files, buffers
-in named chunks, and external assets, which merge into the document on open. It can export GLBv3
-on request. See [ADR-0062](docs/adr/0062-gltf-2-1-draft.md).
 
 ## Layout
 
