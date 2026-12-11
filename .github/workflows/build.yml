@@ -76,13 +76,17 @@ jobs:
         run: cargo test --manifest-path core/Cargo.toml --workspace --locked --no-fail-fast
 
   # The Qt app: vcpkg builds Qt (cached between runs), Corrosion builds the core and the cxx bridge.
+  # Linux builds on the oldest Ubuntu runner, not ubuntu-latest: the AppImage bundles Qt but not
+  # glibc, so it runs only where glibc is at least as new as the build machine's (22.04: 2.35).
+  # When GitHub retires ubuntu-22.04, move to the oldest runner left or a container of an older
+  # distribution.
   app:
     name: App (${{ matrix.os }})
     needs: version
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [macos-latest, windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -113,7 +117,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
-          key: app
+          key: app-${{ matrix.os }}
           cache-targets: false
       # Corrosion's Cargo output (in the CMake build tree, which rust-cache doesn't know of): without
       # it every run compiles the core's ~300 crates in release, most of a Windows build. Saved
@@ -125,10 +129,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: frontend-qt/build/release/cargo
-          key: cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
+          key: cargo-app-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
           restore-keys: |
-            cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-
-            cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-
+            cargo-app-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-
+            cargo-app-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-
 
       # vcpkg at the manifest's baseline, so the versions it picks match a local checkout's.
       - name: vcpkg
@@ -150,10 +154,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
+          key: vcpkg-${{ matrix.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
           restore-keys: |
-            vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-
-            vcpkg-${{ runner.os }}-
+            vcpkg-${{ matrix.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-
+            vcpkg-${{ matrix.os }}-
       - name: Count vcpkg packages
         id: vcpkg-before
         shell: bash
@@ -175,7 +179,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
+          key: vcpkg-${{ matrix.os }}-${{ hashFiles('frontend-qt/vcpkg.json') }}-${{ github.run_id }}
       - name: Build
         run: cmake --build frontend-qt/build/release
 
@@ -200,7 +204,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: frontend-qt/build/release/cargo
-          key: cargo-app-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
+          key: cargo-app-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('core/Cargo.lock') }}-${{ github.run_id }}
       - name: Upload package
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]'))
         uses: actions/upload-artifact@v4
@@ -253,6 +257,7 @@ jobs:
             git log --no-merges --format='- %s' ${PREVIOUS:+$PREVIOUS..}HEAD
             echo
             echo "macOS and Windows builds are unsigned; these builds have no Python console yet."
+            echo "The Linux AppImage needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later)."
           } > notes.md
           cat notes.md
       - name: Replace the draft
