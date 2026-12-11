@@ -6,6 +6,8 @@ and why, and the git history has earlier versions of this roadmap (milestones M0
 gaps of 2026-10-31, the gaps against Gestaltor of 2026-12-02, and the requests of 2026-12-09 and
 2026-12-10).
 
+Open decisions are listed as items too; once made, they become an ADR.
+
 Blender's keys go in brackets; each shortcut also gets a macOS-native one. Within a section, items
 are in the order they'll be taken.
 
@@ -15,7 +17,9 @@ are in the order they'll be taken.
    so the menu bar doesn't take a row of its own. Qt 6.11's `Qt::ExpandedClientAreaHint` works on
    Windows, but its own caption buttons are basic (no Snap Layouts flyout); whether we draw them
    ourselves or use QWindowKit is still to decide.
-2. **A macOS minimum version** for release packages (see [open questions](open-questions.md)).
+2. **A macOS minimum version** for release packages. They're built on `macos-latest` and need
+   that macOS or newer; pick a minimum and set it in both `CMAKE_OSX_DEPLOYMENT_TARGET` and a
+   matching vcpkg triplet. (Linux's floor is glibc 2.35, from building on Ubuntu 22.04.)
 3. **Python in release packages**: bundling the interpreter, `frontend-qt/python` and PySide6.
    Packages are built without them for now ([ADR-0039](adr/0039-ci-builds-and-draft-releases.md)).
 4. **Native Wayland**: build vcpkg's Qt with `qtwayland` and hand wgpu a `wl_surface`. On a
@@ -74,6 +78,9 @@ are in the order they'll be taken.
 2. **Range records** for bulk data in the store.
 3. **Incremental extraction**: the viewport updates only what the journal says changed, instead
    of re-extracting the scene every frame.
+4. **Decide whether selection is undoable.** Today it isn't: selection lives in the session
+   (`SelectedNode`) and undo leaves it alone, except that nodes undo removes drop out of it.
+   Blender includes selection in undo. Revisit after more hands-on use.
 
 ## Later
 

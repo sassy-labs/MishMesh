@@ -29,7 +29,7 @@
 - glTF extensions the editor doesn't support yet. Supported extensions become typed document data
   ([ADR-0017](../adr/0017-gltf-extensions-typed-and-decoded.md)); unknown ones, and
   `KHR_interactivity` graphs ([ADR-0019](../adr/0019-interactivity-preserved-not-run.md)), are kept
-  as JSON so they survive a round trip ([open questions](../open-questions.md)).
+  as JSON so they survive a round trip.
 - Byte-exact glTF round-trips. We aim for *semantic* round-trips: untouched data comes back equivalent,
   though not necessarily in the same byte layout.
 - Frontends other than Qt.

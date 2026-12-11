@@ -7,8 +7,7 @@ not an export target. Every feature is judged by whether it helps make assets fo
 
 > Status: **early, in active development.** glTF import and export, a PBR viewport, polygon
 > modelling, animation, physics, Python scripting and glTF's extensions work (see [Features](#features)).
-> The [roadmap](docs/roadmap.md) lists what's planned next, and
-> [`docs/open-questions.md`](docs/open-questions.md) what still needs a decision.
+> The [roadmap](docs/roadmap.md) lists what's planned next and what still needs a decision.
 
 ## glTF support
 
@@ -98,7 +97,7 @@ later, built for the web. See [ADR-0011](docs/adr/0011-bindings-as-leaf-crates-c
 4. [Mesh representation](docs/architecture/04-mesh-representation.md)
 5. [Bindings, the Qt boundary & Python](docs/architecture/05-frontend-boundary.md)
 6. [Viewport rendering](docs/architecture/06-rendering.md)
-7. [Decision records](docs/adr/README.md), [open questions](docs/open-questions.md) and the [roadmap](docs/roadmap.md)
+7. [Decision records](docs/adr/README.md) and the [roadmap](docs/roadmap.md)
 
 ## Building
 
