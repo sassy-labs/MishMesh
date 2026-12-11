@@ -42,12 +42,17 @@ mod ffi {
         AppKit,
         /// Windows: `window` is an `HWND`.
         Win32,
+        /// X11 (also under XWayland): `window` is an `xcb_window_t`, `display` the
+        /// `xcb_connection_t*` it belongs to.
+        Xcb,
     }
 
     /// A native window to render into, as the platform hands it out (`QWindow::winId()`).
     struct SurfaceHandle {
         platform: SurfacePlatform,
         window: usize,
+        /// The display connection, where the platform has one (X11); 0 elsewhere.
+        display: usize,
     }
 
     /// How File → Export… compresses (ADR-0018).
@@ -988,11 +993,24 @@ impl Gpu {
         width: u32,
         height: u32,
     ) -> Result<Box<Viewport>, BridgeError> {
-        let window = std::ptr::with_exposed_provenance_mut::<c_void>(surface.window);
-        let window = NonNull::new(window).ok_or(BridgeError::NullWindow)?;
+        let pointer = |address: usize| {
+            NonNull::new(std::ptr::with_exposed_provenance_mut::<c_void>(address))
+                .ok_or(BridgeError::NullWindow)
+        };
         let target = match surface.platform {
-            ffi::SurfacePlatform::AppKit => NativeSurface::AppKit { ns_view: window },
-            ffi::SurfacePlatform::Win32 => NativeSurface::Win32 { hwnd: window },
+            ffi::SurfacePlatform::AppKit => NativeSurface::AppKit {
+                ns_view: pointer(surface.window)?,
+            },
+            ffi::SurfacePlatform::Win32 => NativeSurface::Win32 {
+                hwnd: pointer(surface.window)?,
+            },
+            ffi::SurfacePlatform::Xcb => NativeSurface::Xcb {
+                connection: pointer(surface.display)?,
+                window: u32::try_from(surface.window)
+                    .ok()
+                    .and_then(std::num::NonZeroU32::new)
+                    .ok_or(BridgeError::NullWindow)?,
+            },
             other => return Err(BridgeError::UnknownPlatform(other.repr)),
         };
         // SAFETY: forwarded from the caller, who guarantees the window outlives the viewport.

@@ -4,7 +4,7 @@ The milestones are deliberately thin vertical slices. Each one ends with somethi
 
 | # | Milestone | Done when |
 |---|-----------|-----------|
-| M0 | **Walking skeleton** | The Qt window starts and calls the core through the cxx bridge (built by Corrosion). A wgpu viewport clears a `QWindow` surface on macOS, Windows and Linux (X11, then Wayland). *macOS (Metal) done 2026-10-26; Windows and Linux open.* |
+| M0 | **Walking skeleton** | The Qt window starts and calls the core through the cxx bridge (built by Corrosion). A wgpu viewport clears a `QWindow` surface on macOS, Windows and Linux (X11, then Wayland). *macOS (Metal) done 2026-10-26; Linux on X11 (Vulkan) done 2026-12-11; Windows and Wayland open.* |
 | M1 | **Store** | Tables, handles, chunked copy-on-write columns, transactions with rollback, journal and cursors, undo groups. Property and fuzz tests cover undo/redo round trips. *Done 2026-10-26: store core, foreign-key indexes, delete observers, ordered relations and `#[derive(Table)]`, all property-tested. Range records for bulk data move to M5, where meshes need them.* |
 | M2 | **Document + glTF I/O** | Core-spec glTF schema in the store. `.gltf`/`.glb` import and export pass the Khronos sample-asset round trip (semantic equality) and the validator. *Done 2026-10-26: all 55 core-spec Khronos sample models round-trip (row-identical `.gltf`, byte-stable `.glb`) and their exports pass the Khronos validator with no errors or added warnings. Running this in CI comes with CI.* |
 | M3 | **Editor shell** | Command registry, outliner and properties panel driven by view-model tables, selection, interactions (continuous edits as one undo step). *Done 2026-10-26, except the transform gizmo, which moved to M4: it needs scene rendering and picking.* |

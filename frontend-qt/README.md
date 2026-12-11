@@ -11,8 +11,8 @@ Layout, docking, menus, theming, dialogs, input translation, native viewport sur
 adapters over the core's view-model tables, and (later) the embedded CPython with PySide6 extensions.
 
 The viewport (`src/ViewportWindow.*`) is a `QWindow` the core renders into with wgpu. It currently
-works on macOS (Metal) and Windows (DX12). On Linux, and on headless Qt platforms, the app
-shows a placeholder.
+works on macOS (Metal), Windows (DX12) and Linux on X11, XWayland included (Vulkan). On headless
+Qt platforms the app shows a placeholder.
 
 ## The window
 
@@ -211,5 +211,5 @@ into `frontend-qt/build/pyside6/` (about 6 GB, 5 of them libclang, which is only
 builds QtCore, QtGui and QtWidgets in about a minute, and checks that only this Qt gets loaded.
 Two small patches adapt PySide6 to vcpkg's Qt; the script explains them.
 
-> The skeleton's Linux `qtbase` feature set (xcb) hasn't been tested yet. Wayland support
-> (`qtwayland`) will be added along with the viewport surface work.
+> On Linux, Qt is built with `xcb` only: the app runs on X11, and under XWayland on a Wayland
+> desktop. Native Wayland (`qtwayland`) isn't built yet.

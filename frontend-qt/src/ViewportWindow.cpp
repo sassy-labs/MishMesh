@@ -9,6 +9,7 @@
 #include <QCursor>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QtGui/qguiapplication_platform.h>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
@@ -31,12 +32,24 @@ std::optional<mishmesh::SurfaceHandle> nativeSurface(const QWindow& window)
     return mishmesh::SurfaceHandle{
         .platform = mishmesh::SurfacePlatform::AppKit,
         .window = static_cast<std::size_t>(window.winId()),
+        .display = 0,
     };
 #elif defined(Q_OS_WIN)
     // On Windows, QWindow::winId() is the window's HWND.
     return mishmesh::SurfaceHandle{
         .platform = mishmesh::SurfacePlatform::Win32,
         .window = static_cast<std::size_t>(window.winId()),
+        .display = 0,
+    };
+#elif QT_CONFIG(xcb)
+    // On X11, QWindow::winId() is the xcb_window_t; Qt shares its XCB connection.
+    const auto* x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+    if (!x11 || !x11->connection())
+        return std::nullopt;
+    return mishmesh::SurfaceHandle{
+        .platform = mishmesh::SurfacePlatform::Xcb,
+        .window = static_cast<std::size_t>(window.winId()),
+        .display = reinterpret_cast<std::size_t>(x11->connection()),
     };
 #else
     Q_UNUSED(window);
@@ -77,6 +90,8 @@ bool ViewportWindow::isSupported()
     return QGuiApplication::platformName() == QLatin1String("cocoa");
 #elif defined(Q_OS_WIN)
     return QGuiApplication::platformName() == QLatin1String("windows");
+#elif QT_CONFIG(xcb)
+    return QGuiApplication::platformName() == QLatin1String("xcb");
 #else
     return false;
 #endif

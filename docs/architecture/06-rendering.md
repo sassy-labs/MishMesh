@@ -49,7 +49,11 @@ input events                   ──►  Viewport::input(event)  → tools, giz
 - **Windows works.** The same `QWindow`, with `QSurface::Direct3DSurface`; its `winId()` is the
   `HWND`, passed as `SurfaceHandle { Win32, window }`. The `Gpu` uses only DX12 there: Vulkan
   drivers can refuse to present to Qt's Direct3D windows, which have no redirection bitmap.
-- **Not yet:** X11 and Wayland. `SurfacePlatform` gains a variant for each one as it gets tested.
+- **Linux works on X11**, under XWayland too. The `QWindow` keeps its default surface type; its
+  `winId()` is the `xcb_window_t` and Qt's `QX11Application` native interface gives the
+  `xcb_connection_t*`, passed together as `SurfaceHandle { Xcb, window, display }`. The `Gpu` uses
+  Vulkan there.
+- **Not yet:** native Wayland. vcpkg's Qt is built without `qtwayland`, so Qt always picks `xcb`.
 
 ### Current state (M4)
 

@@ -129,6 +129,12 @@ pub enum NativeSurface {
     AppKit { ns_view: NonNull<c_void> },
     /// A Win32 `HWND` (Windows). Qt's `QWindow::winId()` returns one.
     Win32 { hwnd: NonNull<c_void> },
+    /// An X11 window on an XCB connection (Linux, also under XWayland). Qt's `QWindow::winId()`
+    /// returns the window; the connection comes from Qt's `QX11Application` native interface.
+    Xcb {
+        connection: NonNull<c_void>,
+        window: std::num::NonZeroU32,
+    },
 }
 
 /// Errors from setting up or presenting a viewport.
@@ -270,6 +276,12 @@ impl Gpu {
                     std::num::NonZeroIsize::new(hwnd.as_ptr().addr().cast_signed())
                         .expect("a non-null pointer has a non-zero address"),
                 )),
+            ),
+            // The screen number only matters to GL; Vulkan's XCB surfaces take the connection
+            // and window alone.
+            NativeSurface::Xcb { connection, window } => (
+                rwh::RawDisplayHandle::Xcb(rwh::XcbDisplayHandle::new(Some(connection), 0)),
+                rwh::RawWindowHandle::Xcb(rwh::XcbWindowHandle::new(window)),
             ),
         };
         // SAFETY: the caller guarantees the window is valid and outlives the surface.
