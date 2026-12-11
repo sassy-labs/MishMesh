@@ -13,7 +13,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0005](0005-transactions-and-commit-journal.md) | Transactions + commit journal + cursors for change tracking | **Accepted** | Refines: both notification modes, with different contracts |
 | [0006](0006-mesh-storage-slot-columns-not-piece-table.md) | Mesh storage: chunked copy-on-write slot columns, not a piece table | **Accepted** | **Yes** |
 | [0007](0007-wgpu-viewport-in-core.md) | wgpu (not Dawn) viewport inside the core | **Accepted** | Partly: wgpu rather than Dawn |
-| [0008](0008-python-and-pyside6-extensions.md) | Python: standalone `mishmesh` module plus PySide6 UI extensions | **Accepted** | — |
+| [0008](0008-python-and-pyside6-extensions.md) | Python: a standalone `mishmesh` module plus PySide6 UI extensions | **Accepted** | — |
 | [0009](0009-qt-frontend-toolchain.md) | Qt frontend toolchain: Qt 6 Widgets from vcpkg | **Accepted** | Consequence: we build our own PySide6 |
 | [0010](0010-single-repository.md) | Single repository | **Accepted** | Reverses the separate UI/core repos (SwiftUI dropped) |
 | [0011](0011-bindings-as-leaf-crates-cxx-for-qt.md) | Bindings are leaf crates; the Qt frontend uses cxx | **Accepted** | — |
@@ -30,12 +30,12 @@ short and get superseded rather than rewritten. Status is one of
 | [0022](0022-flat-theme-over-fusion.md) | A flat theme of our own over Qt's Fusion style | **Accepted** | — |
 | [0023](0023-uv-editor-islands-and-baking.md) | A UV editor in the viewport: islands, moving them, packing and rebaking | **Accepted** | — |
 | [0024](0024-scenes-nodes-in-assets-and-variant-mapping.md) | Scenes and nodes in the asset browser; mapping material variants per mesh | **Accepted** | — |
-| [0025](0025-animation-panel-dope-sheet.md) | An animation panel: a dope sheet of the active animation's channels | Accepted | — |
-| [0026](0026-assets-between-documents-and-windows.md) | Assets move between documents as small glTF packages; several windows | **Accepted** | — |
+| [0025](0025-animation-panel-dope-sheet.md) | An animation panel: a dope sheet of the active animation's channels | **Accepted** | — |
+| [0026](0026-assets-between-documents-and-windows.md) | Assets move between documents as small glTF packages; several windows | **Accepted**; amended by 0042 | — |
 | [0027](0027-light-and-camera-values-in-the-viewport.md) | Light and camera values drawn and edited in the viewport | **Accepted** | — |
 | [0028](0028-baking-ambient-occlusion-and-thickness.md) | Ambient occlusion and thickness baked by ray tracing | **Accepted** | — |
 | [0029](0029-physics-rigid-bodies-and-simulation.md) | Physics: glTF's rigid body extensions as data, simulated with Rapier | **Accepted** | — |
-| [0030](0030-modelling-brushes-skinning-and-morph-editing.md) | Modelling, brushes, skinning and morph targets on the polygon form | **Accepted** | — |
+| [0030](0030-modelling-brushes-skinning-and-morph-editing.md) | Modelling, brushes, skinning and morph targets on the polygon form | **Accepted**; decision 5 replaced by 0061 | — |
 | [0031](0031-viewport-tool-shelf.md) | A tool shelf down the viewport's left side | **Accepted** | — |
 | [0032](0032-knife-and-bisect.md) | Slicing: the knife and bisect | **Accepted** | — |
 | [0033](0033-ktx2-textures-on-export.md) | KTX2 textures on export, encoded with imgio | **Accepted** | — |

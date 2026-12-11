@@ -5,7 +5,7 @@ A glTF-native editor and modeller for real-time 3D.
 The aim is a "Blender for real-time 3D": glTF's scene, material and animation model is the native model,
 not an export target. Every feature is judged by whether it helps make assets for real-time engines.
 
-> Status: **early, in active development.** Milestones M0–M10 of the [roadmap](docs/roadmap.md) are done:
+> Status: **early, in active development.** Milestones M0–M10 of the [roadmap](docs/roadmap.md) are done (native Wayland aside):
 > glTF import and export, a PBR viewport, polygon modelling, animation, Python scripting and glTF's
 > extensions. [`docs/open-questions.md`](docs/open-questions.md) lists what still needs a decision.
 
@@ -82,7 +82,7 @@ One repository ([ADR-0010](docs/adr/0010-single-repository.md)):
 | `core/crates/`  | Rust / Cargo                 | Data store, document model, mesh, glTF I/O, runtime, WebGPU viewport. Qt-free |
 | `core/bindings/`| Rust / Cargo                 | One leaf crate per consumer: `cxx` for the Qt app, `python` for scripting; WASM and C later |
 | `frontend-qt/`  | C++20 / Qt 6 / CMake + vcpkg | The desktop app, which calls the core through the cxx bridge    |
-| `scripts/`      | Python                       | Developer scripts (e.g. fetching the glTF sample models)        |
+| `scripts/`      | Python, Bash                 | Developer scripts: fetching glTF samples and icons, building PySide6, packaging releases |
 | `tools/`        | Node                         | Test tooling (the Khronos glTF validator wrapper)               |
 
 Qt is the only frontend, but the core never depends on it. Commands, undo, selection, tools and the
@@ -111,7 +111,8 @@ cmake --build frontend-qt/build/dev
 ```
 
 Toolchain expectations: Rust stable through `rustup` (edition 2024, 1.87+), CMake ≥ 3.25,
-Ninja, and a current vcpkg checkout with `VCPKG_ROOT` set. No system Qt is needed: vcpkg provides it
+Ninja, Python 3.10+ with its development files for the embedded interpreter (or configure with
+`-DMISHMESH_PYTHON=OFF`), and a current vcpkg checkout with `VCPKG_ROOT` set. No system Qt is needed: vcpkg provides it
 ([ADR-0009](docs/adr/0009-qt-frontend-toolchain.md)). See [frontend-qt/README.md](frontend-qt/README.md)
 for host prerequisites.
 

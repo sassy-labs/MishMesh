@@ -4,8 +4,9 @@ Decision: [ADR-0007 — wgpu viewport in the core](../adr/0007-wgpu-viewport-in-
 
 ## API & backends
 
-- **WebGPU through `wgpu`** (Rust). Native backends: **Vulkan** (Windows, Linux), **Metal** (macOS),
-  **DX12** (Windows). wgpu's GL/GLES backend is **compiled out** (feature disabled), so OpenGL is never
+- **WebGPU through `wgpu`** (Rust). Native backends: **Metal** (macOS), **Vulkan** (Linux) and
+  **DX12** (Windows; Vulkan isn't used there, as drivers can refuse to present to Qt's Direct3D
+  windows). wgpu's GL/GLES backend is **compiled out** (feature disabled), so OpenGL is never
   used, not even as a fallback.
 - Shaders are written in **WGSL**.
 - **Dawn** was considered. It is an excellent implementation, but it is C++, heavy to build, and would
@@ -18,19 +19,19 @@ Decision: [ADR-0007 — wgpu viewport in the core](../adr/0007-wgpu-viewport-in-
 ```
 frontend-qt                          core (mishmesh-viewport)
 ───────────                          ────────────────────────
-QWindow (MetalSurface on macOS) ──►  SurfaceHandle { platform, window }   (cxx bridge)
-  Windows: HWND + HINSTANCE           → wgpu::Surface (raw-window-handle)
+QWindow (MetalSurface on macOS,  ──►  SurfaceHandle { platform, window, display }   (cxx bridge)
+  Direct3DSurface on Windows)         → wgpu::Surface (raw-window-handle)
+  Windows: HWND
   macOS:   NSView* (CAMetalLayer)
-  X11:     Window + Display*
-  Wayland: wl_surface + wl_display
+  X11/XWayland: xcb_window_t + xcb_connection_t*
 resize / DPI change            ──►  Viewport::resize(w, h)   physical pixels
 input events                   ──►  Viewport::input(event)  → tools, gizmos, camera nav
 "needs redraw" wake            ◄──  journal / interaction state
 ```
 
 - **Qt:** the viewport widget wraps a `QWindow` through `QWidget::createWindowContainer`, which is the
-  most reliable way to get a native surface on every platform. One known risk is **Wayland**, where the
-  `wl_surface` has to be fetched through Qt's platform native interface. We need to test this early.
+  most reliable way to get a native surface on every platform. Native **Wayland** isn't supported:
+  vcpkg's Qt is built with `xcb` only, so on a Wayland desktop the app runs under XWayland.
 - **Web (later):** a WASM binding could hand wgpu an HTML canvas and use the browser's WebGPU. The
   renderer needs no changes for that, as long as it sticks to the WebGPU feature set.
 - **Many viewports, one `wgpu::Device`.** GPU resources (meshes, textures, materials) are shared across
@@ -67,12 +68,13 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   texture, without lighting or tone mapping). Texture rotation turns the way Khronos'
   TextureTransformTest sample and three.js do; read literally, the extension README's GLSL turns the
   other way.
-- **Image-based lighting:** materials are lit by an environment only, tone-mapped with Khronos PBR
-  Neutral. The default environment is a procedural studio (`environment.wgsl`): a dark floor, a
+- **Image-based lighting:** materials are lit by the environment and the scene's punctual lights
+  (see below), tone-mapped with Khronos PBR Neutral. The default environment is a procedural studio (`environment.wgsl`): a dark floor, a
   grey horizon and ceiling, a large warm key softbox front-left above, a cool fill on the right, a
   rim strip behind and a strip overhead. Nothing ships as an asset. Once per GPU device, compute
   passes build:
-  - the studio as a 256² cube with box-filtered mips;
+  - the studio as a 256² cube with box-filtered mips (an HDR image's cube instead has faces a
+    quarter of its width, rounded up to a power of two and held to 256–1024 texels);
   - diffuse irradiance (a 32² cube, 1024 cosine-weighted samples per texel);
   - specular radiance prefiltered with GGX for six roughness levels (a 128² cube's mips, 512
     samples per texel, with filtered importance sampling);
@@ -83,9 +85,9 @@ input events                   ──►  Viewport::input(event)  → tools, giz
     grazing angles for the sharpest sheen).
 
   The shader combines them as the glTF Sample Viewer does, including its multiple-scattering
-  energy compensation, and applies occlusion textures to this light. The background stays flat
-  grey. Loading `.hdr` environments, rotating the environment and punctual lights
-  (`KHR_lights_punctual`) can reuse these passes later.
+  energy compensation, and applies occlusion textures to this light. The background is flat
+  grey unless View → Environment Background draws the environment behind the scene (see
+  Environment images). Rotating the environment isn't supported yet.
 - **Caching:** each frame re-extracts the scene from the store. GPU meshes, textures, samplers and
   material bind groups are cached by the `Arc`s of their source data (entries hold those `Arc`s, so
   addresses can't be reused while cached), and evicted when a frame doesn't use them. The caches,
@@ -124,11 +126,21 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   The cube, the preview's frame, the passepartout, the view's name in the top left corner (a
   button whose clicks the frontend turns into a menu of views) and the active view's outline are
   a screen-space overlay (`hud.rs`) drawn last, with a small stroke font for their labels.
-- **Environment images:** `Gpu::set_environment` replaces the studio with an equirectangular HDR
-  image: an extra compute pass (`from_equirect`) fills the radiance cube from it, with texels
-  above 64 held to that ceiling so the prefiltered cubes don't sparkle, and the same irradiance
-  and prefilter passes follow. Renderers rebuild their frame bind groups when the environment's
-  generation changes. The environment lights; it isn't drawn behind the scene yet.
+- **Environment images:** `Gpu::set_environment` replaces the studio with an equirectangular
+  image (`.hdr` or `.exr`; images wider than 4096 texels are scaled down first): an extra compute
+  pass (`from_equirect`) fills the radiance cube from it, with texels above 64 held to that
+  ceiling so the prefiltered cubes don't sparkle, and the same irradiance and prefilter passes
+  follow. Renderers rebuild their frame and background bind groups when the environment's
+  generation changes.
+- **Environment background** (`background.wgsl`; View → Environment Background, per viewport, off
+  by default; dropping an HDR or EXR on the window turns it on): a full-screen triangle drawn first
+  in the scene pass, without depth test or write. It samples the mipmapped radiance cube along
+  each pixel's ray and tone-maps with PBR Neutral, as surfaces are; orthographic views use the
+  perspective field of view. It is also drawn, not tone-mapped, into the transmission pass, so it
+  shows through glass.
+- **Pass order:** a transmission pass, only when surfaces refract (background, then opaque
+  surfaces); then the scene pass: background, opaque and transmissive surfaces, grid, splats,
+  blended surfaces, wires, the edit overlay, the world overlay and the screen HUD.
 - **UV editor** (ADR-0023, `uvview.rs`): a viewport can show a mesh's UV set in UV space
   instead of the scene: the texture chosen (or a checkerboard) on the unit square, drawn by its
   own small pipeline (`uv.wgsl`, mipmapped, 4× multisampled), then the grid, the UV edges and the
@@ -156,8 +168,10 @@ input events                   ──►  Viewport::input(event)  → tools, giz
 
   Hovered handles highlight. Each drag is one `Document` interaction ("Move", "Rotate" or
   "Scale"), so it undoes as one step, and Esc rolls it back. Move deltas are mapped into the
-  parent's space, so parented nodes follow the pointer. Not yet: snapping, and local or view
-  orientation for move and rotate.
+  parent's space, so parented nodes follow the pointer. Ctrl snaps drags (moves to the grid
+  step, turns to 5°, scale to tenths; with Shift a tenth of each). Global or Local orientation
+  (`,`): Local follows the active node's axes, or in edit mode the selection's normal. Not yet:
+  view orientation.
 - **Ground grid:** a large quad on the y = 0 plane around the orbit target, with anti-aliased lines
   computed in the fragment shader (`grid.wgsl`). Cells are powers of ten that follow the zoom: 1
   unit at a camera distance of 8, with the finer level fading out as the next one takes over.
@@ -177,7 +191,8 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   Clicks pick the nearest visible point or edge within 10 px, or the nearest face under the
   pointer; the gizmo sits at the selected points' centre on the world axes and transforms them.
 - **Modal tools:** some commands are tools that follow the pointer until a click
-  (`Viewport::start_tool`: inset and loop cut). A running tool draws its own overlay in place of
+  (`Viewport::start_tool`: inset, bevel, extrude, loop cut, knife, bisect, box select and
+  paint select). A running tool draws its own overlay in place of
   the gizmo (loop cut's preview: 2 px yellow bands across the ring, over everything), and takes
   the wheel while it wants it (loop cut's number of cuts). The frontend offers each menu or shortcut command to the
   active viewport first and runs it as usual if no tool starts. A tool's edits run inside one
@@ -228,7 +243,7 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   off at the range, and the spot cone's suggested angular falloff. Intensities are used in the
   extension's units (candela, lux) as they are, as Khronos's sample viewer does; occlusion
   textures don't dim them. They add to the studio environment; View → Scene Lights and View →
-  Studio Environment switch each off for the active viewport, as Blender's Material Preview does
+  Environment Light switch each off for the active viewport, as Blender's Material Preview does
   with its scene lights and world. No shadows yet.
 - **GPU instancing** (`EXT_mesh_gpu_instancing`): extraction turns an instanced node's mesh into
   one draw item per instance, at the node's world transform times the instance's translation ×
@@ -339,21 +354,21 @@ input events                   ──►  Viewport::input(event)  → tools, giz
   glTF's downward V). Without vertex normals, the frame comes from screen-space derivatives, as
   the glTF Sample Viewer's fallback does.
 - **Not yet:** a second set of joints and weights (`JOINTS_1`/`WEIGHTS_1`) and morphed tangents
-  (morph targets' `TANGENT` deltas), decoding textures off the UI thread, and orthographic
-  views.
+  (morph targets' `TANGENT` deltas), and decoding textures off the UI thread.
 
 ## Frame flow
 
 ```
-store snapshot ──► extract (journal-driven, incremental) ──► GPU scene ──► render graph ──► surface
-                     │                                         │
-                     │ WorldTransform, MeshRenderForm,         │ buffers, textures, bind groups
-                     │ Material, Selection, ViewportCamera     │ keyed by Handle
+store snapshot ──► extract (every frame) ──► GPU scene ──► passes ──► surface
+                     │                           │
+                     │ WorldTransform, meshes,   │ buffers, textures, bind groups
+                     │ Material, Selection, ...  │ cached by their source data's Arcs
 ```
 
-- **Extraction** is a system ([03](03-transactions-and-change-tracking.md)). It drains its journal
-  cursor and updates only the GPU resources whose source rows changed. Deleted handles free their GPU
-  resources, and resync rebuilds everything.
+- **Extraction:** today each frame re-extracts the shown scene, and GPU resources are cached by
+  their source data's `Arc`s (see Caching). The target design is a system
+  ([03](03-transactions-and-change-tracking.md)) that drains a journal cursor and updates only
+  the GPU resources whose source rows changed.
 - **Render on demand.** A frame is drawn only when something visible changed, or while playback or
   interaction is running. An idle editor uses almost no GPU.
 - **Threading:** rendering starts on the model/UI thread, which is simplest. Snapshots let us move it
@@ -364,10 +379,16 @@ store snapshot ──► extract (journal-driven, incremental) ──► GPU sce
 - **glTF PBR metallic-roughness**, implemented to the spec's reference BRDF (appendix B), so what you
   see matches conformant engines and viewers. Image-based lighting comes from a default environment
   (a procedural studio; see the current state above), plus the document's punctual lights.
-- **Tone mapping:** Khronos PBR Neutral by default, with ACES and AgX as options. Colour factors are
+- **Tone mapping:** Khronos PBR Neutral, the only operator for now. Colour factors are
   linear. Base colour and emissive textures are sampled as sRGB.
-- **Overlays:** grid, selection outlines, gizmos, wireframe, edit-mode points, edges and face dots,
-  normals display.
+- **Overlays:** grid; selection tint and rim; gizmos; wireframe over surfaces, wireframe-only
+  shading and a UV checker (View menu); edit-mode points, edges and the selected faces' tint;
+  light, camera and collider drawings (`lights.rs`, `cameras.rs`, `colliders.rs`) and their edit
+  handles (`handles.rs`, ADR-0027); brush rings (`brushes.rs`); the navigation cube and HUD
+  (`hud.rs`). Not yet: face dots, normals display.
+- **Navigation:** turntable or arcball orbiting (ADR-0056) and fly mode (`fly.rs`, ADR-0057).
+- **Baking:** ambient occlusion and thickness are traced on the GPU (`occlusion.rs`,
+  `occlusion.wgsl`, ADR-0028).
 
 ## Edit-mode rendering: vertex pulling from slot columns
 
@@ -376,9 +397,10 @@ storage buffers, holes included. Vertex shaders fetch positions and attributes b
 pulling). WebGPU allows read-only storage buffers in the vertex stage. As a result:
 
 - No compaction or repacking while editing. A slot's position on the CPU is its position on the GPU.
-- Each chunk's **revision stamp** shows which chunks changed, and only those byte ranges are uploaded
-  with `queue.write_buffer`.
-- Corner-domain attributes (UVs, split normals) are drawn by treating *corners* as GPU vertices of the
-  triangulated faces. Positions are fetched through `corner.point`.
+- Changed chunks are found by comparing each chunk's `Arc` with the one last uploaded, and only those
+  byte ranges are uploaded with `queue.write_buffer`.
+- (Planned) Corner-domain attributes (UVs, split normals) drawn by treating *corners* as GPU
+  vertices of the triangulated faces, positions fetched through `corner.point`. Today the edit
+  overlay draws points and edges, and selected faces are triangulated on the CPU.
 
 Object-mode rendering uses the derived primitive form, with ordinary vertex and index buffers.

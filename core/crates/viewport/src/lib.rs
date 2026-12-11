@@ -1,8 +1,7 @@
 //! The viewport renderer.
 //!
-//! Renders with `wgpu` on Vulkan, Metal and DX12 (the GL backend stays disabled) into native
-//! surfaces provided by the frontend. Extraction is journal-driven and incremental; frames are
-//! drawn on demand. Tools, gizmos and camera navigation receive input here, so every frontend
+//! Renders with `wgpu` on Metal, Vulkan and DX12 (the GL backend stays disabled) into native
+//! surfaces provided by the frontend. Frames are drawn on demand. Tools, gizmos and camera navigation receive input here, so every frontend
 //! gets the same viewport behaviour.
 //!
 //! A viewport draws the document's shown scene with glTF PBR materials (see `renderer`) from an

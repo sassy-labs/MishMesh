@@ -142,23 +142,29 @@ impl System for WorldTransformSystem {
 Every user-facing mutation is a **command**:
 
 ```rust
-struct TranslateNodes { nodes: Vec<Handle<Node>>, delta: Vec3 }
-impl Command for TranslateNodes {
-    const ID: &str = "node.translate";
-    fn poll(ctx: &Ctx) -> bool { !ctx.selection().is_empty() }
-    fn execute(&self, tx: &mut Transaction) -> Result<()> { … }
+pub trait Command: Send + Sync + 'static {
+    fn info(&self) -> CommandInfo;                           // id, label, menu path, shortcuts
+    fn poll(&self, context: &Context) -> bool { true }       // whether it can run now
+    fn checked(&self, context: &Context) -> Option<bool> { None }  // modes, such as edit mode
+    fn params(&self) -> &'static [Param] { &[] }             // arguments worth a field
+    fn run(&self, tx: &mut Transaction<'_>, context: &Context, args: &serde_json::Value)
+        -> Result<(), CommandError>;
 }
 ```
 
-- Commands have reflected parameters, so frontends can build menus, shortcuts and redo panels
-  generically, Python can call them, and macro recording works.
+- Arguments are JSON. `params()` declares the ones worth a field (length, count, factor, vector),
+  so frontends can build menus, shortcuts and redo panels generically, Python can call them, and
+  macro recording works. Adjust Last Operation re-runs the last command with changed arguments
+  while its undo step is still the last one (ADR-0049).
 - Interactive tools (gizmo drag, loop cut) are modal commands that receive viewport input events from
   the core's viewport input handler, not from the frontend.
 - The undo stack labels its steps with command labels.
-- Commands that add objects (the Add menu, Shift+A: Empty, Point Light, Sun, Spot Light) put
-  them at the document's *placement* point, which frontends set to the active view's orbit
-  target before running a menu command (`Viewport::place_at_target`); Blender uses its 3D cursor
-  for this. Lights go in at the scene root; Add Empty adds under the active node.
+- Commands that add objects (the Add menu, Shift+A: Empty, Mesh shapes, Light, Camera) put them
+  at the document's *placement* point, which frontends set to the active view's orbit target
+  before running a menu command (`Viewport::place_at_target`); Blender uses its 3D cursor for
+  this. Lights, meshes and cameras go in at the scene root (a mesh shape goes into the edited mesh
+  in edit mode); Add Empty adds under the active node; Camera From View takes the view's eye and
+  direction (ADR-0046).
 
 ## Implementation status (M1)
 
@@ -169,5 +175,6 @@ ordered relations (`OrderKey`, `rows_by_ordered`) and `#[derive(Table)]` with wh
 inserts and reads. A property test checks random sequences of all of these, including cascades and
 index consistency, against a reference model (`core/crates/store/tests/model.rs`).
 
-Not yet: observers for inserts and updates, richer reflection (enum variants, docs), range records
-for bulk data, and the system scheduler and commands (`mishmesh-runtime`).
+Commands are in `mishmesh-runtime`, and reflection covers enum variants (as choices). Not yet:
+observers for inserts and updates, docs in reflection, range records for bulk data, and the
+system scheduler (`mishmesh-runtime` rebuilds its derived tables in `Document::maintain`).

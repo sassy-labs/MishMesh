@@ -3,22 +3,23 @@
 These are decisions we haven't made yet. Each one says what depends on it. Once a question is
 answered, it becomes an ADR or an update to one.
 
-## Needs a decision now (blocks the next milestone)
-
-1. **Repository hosting.** Where will the remote live (GitHub, GitLab, self-hosted)?
-
 ## Needs a decision before the relevant milestone
 
-2. **Is selection undoable?** For now, no: selection is a `Session` table (`SelectedNode`), and undo
+1. **Is selection undoable?** For now, no: selection is a `Session` table (`SelectedNode`), and undo
    leaves it alone, except that nodes undo removes drop out of it. Blender includes selection in
    undo. Revisit once there's hands-on use.
-3. **Project licence.** This decides LGPL obligations for Qt and PySide6, and which dependencies we
-    may use. GPL like Blender, MPL, Apache-2.0 or MIT, or proprietary?
-4. **macOS deployment target.** Builds currently target the build machine's macOS (26.1). Before the
-   first release, pick a minimum and set it in both `CMAKE_OSX_DEPLOYMENT_TARGET` and a matching vcpkg
-   triplet.
+2. **macOS deployment target.** Builds target the build machine's macOS, and CI's release packages
+   (ADR-0039) are built on `macos-latest`, so they need that macOS or newer. Pick a minimum and set
+   it in both `CMAKE_OSX_DEPLOYMENT_TARGET` and a matching vcpkg triplet. (Linux's floor is set by
+   building on Ubuntu 22.04: glibc 2.35.)
 
 ## Resolved
+
+On 2026-12-02: **Repository hosting:** GitHub, `sassy-labs/MishMesh`, with CI on GitHub Actions
+([ADR-0039](adr/0039-ci-builds-and-draft-releases.md)). Public since 2026-12-11.
+
+On 2026-12-10: **Licence:** MIT ([`LICENSE`](../LICENSE)); the bundled Lucide icons keep their own
+licence. Qt and PySide6 are LGPL and linked dynamically.
 
 On 2026-10-27, both in [ADR-0013](adr/0013-polygon-form-per-mesh-value.md):
 
@@ -46,7 +47,8 @@ On 2026-10-26:
 - **Python:** a standalone `mishmesh` module that is also built into the app, plus PySide6 UI
   extensions, with no declarative layer ([ADR-0008](adr/0008-python-and-pyside6-extensions.md)).
 - **glTF I/O:** our own serde model; unknown extensions pass through and are written back; required
-  extensions are refused ([ADR-0012](adr/0012-gltf-io.md), Accepted).
+  extensions open when supported and are otherwise refused ([ADR-0012](adr/0012-gltf-io.md),
+  amended by [ADR-0017](adr/0017-gltf-extensions-typed-and-decoded.md)).
 - **Qt** comes from vcpkg as shared libraries, and we build PySide6 against it
   ([ADR-0009](adr/0009-qt-frontend-toolchain.md)).
 

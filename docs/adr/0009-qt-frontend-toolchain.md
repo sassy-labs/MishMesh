@@ -44,4 +44,4 @@ Qt copies in one process crash, and PySide doesn't promise compatibility across 
   for shiboken6 and PySide6 (needs libclang). We ship our own Qt and our own PySide6, as Maya, Houdini
   and Nuke do.
 - Qt is LGPL for open-source use: dynamic linking and relinkability obligations depend on the project
-  licence (see open questions).
+  licence (MIT since 2026-12-10, so linking Qt dynamically is what's needed).

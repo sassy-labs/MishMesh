@@ -19,10 +19,13 @@ idiom:
    core/crates/    runtime · viewport · gltf · document · mesh · store      (Qt-free, WASM-compatible)
 ```
 
-- Bindings depend on core crates, never the other way round, and never on each other.
+- Bindings depend on core crates, never the other way round. The one link between bindings: with
+  its `python` feature, `mishmesh-cxx` embeds `mishmesh-python` (see Inside the app).
 - **WASM compatibility rules for core crates:** no direct `std::thread` (use a cargo feature or an
   executor trait), no file paths (I/O on byte buffers plus a resolver trait for external resources),
-  no OS APIs outside the viewport's surface creation.
+  no OS APIs outside the viewport's surface creation. Exceptions today, to gate before a WASM
+  build: `runtime::files` and `runtime::import::package_file` take paths, and `runtime::occlusion`
+  and `runtime::images` split work over `std::thread::scope`.
 
 ## The Qt bridge: cxx
 
@@ -50,8 +53,8 @@ const mishmesh::Version v = mishmesh::version();
 
 - **No Qt types cross the bridge.** The Qt side converts, e.g. `mishmesh::toQString(rust::String)` in
   `frontend-qt/src/core/MishMesh.hpp`.
-- **Long-lived core objects are opaque Rust types** (`Box<Document>`, `Box<Viewport>`, `Box<Cursor>`)
-  with methods. C++ owns them through `rust::Box` (RAII).
+- **Long-lived core objects are opaque Rust types** (`Box<Document>`, `Box<Gpu>`,
+  `Box<Viewport>`, `Box<Task>`) with methods. C++ owns them through `rust::Box` (RAII).
 - **Row references** are packed `u64` handles (index in the high half, generation in the low).
   In JSON command arguments they may also be decimal strings, because Qt's and JavaScript's JSON
   numbers are doubles and can't hold every `u64`.
@@ -61,30 +64,35 @@ const mishmesh::Version v = mishmesh::version();
 - **Thread affinity** is documented per function: *model thread only* or *any thread*.
 - **No ABI versioning**: both sides are generated from one source in one build.
 
-### Surface (as built in M3)
+### Surface (main items)
 
 | Area | Bridge items |
 |---|---|
-| Lifecycle | `new_document()`, `open_document(path)`, `Document::save(path)` (`.glb`/`.gltf` by extension), `is_modified()` |
-| Commands | `Document::commands() -> Vec<CommandInfo>` (id, label, menu path such as `Mesh/Merge`, shortcuts, enabled), `Document::menus() -> Vec<MenuInfo>` (submenus whose shortcuts pop them up at the pointer, such as M for merge), `Document::run(id, args_json)` |
+| Lifecycle | `new_document()`, `open_document(path)`, `Document::save(path)` (`.glb`/`.gltf` by extension), `export_to(path, ExportSettings)`, `default_export_settings()`, `package_gltf_file(path)`, `is_modified()`, `revision()` |
+| Commands | `Document::commands() -> Vec<CommandInfo>` (id, label, menu path such as `Mesh/Merge`, shortcuts, enabled), `Document::menus() -> Vec<MenuInfo>` (submenus whose shortcuts pop them up at the pointer, such as M for merge), `Document::run(id, args_json)`, `can_run(id)`, `checked_command(id)`, `command_params(id)`, `last_operation()`, `adjust_last(args_json)` (ADR-0049) |
 | Undo | `undo()`, `redo()`, `undo_label()`, `redo_label()`, `begin_interaction(label)` / `end_interaction()` / `cancel_interaction()` |
 | Selection | `selection() -> Vec<u64>` (active last), `select(&[u64], mode)` |
-| View models | `outliner() -> Vec<OutlinerRow>`, `node_properties(node) -> NodeProperties` (Euler degrees) |
-| Change feed | `update() -> Changes` (document, outliner, selection): call after mutations; drains the core's journal cursor |
-| Viewport | `create_gpu() -> Box<Gpu>`, `Gpu::create_viewport(SurfaceHandle, w, h) -> Box<Viewport>`, `Viewport::resize(w, h)`, `Viewport::render() -> bool` (exist today); `Viewport::input(Event)` (later) |
+| View models | `outliner() -> Vec<OutlinerRow>`, `node_properties(node) -> NodeProperties` (Euler degrees), `light_properties(node)`, `inspect(table, row)`, `rows(table)` and `assets()` as reflection JSON, `animations()`, `playback()`, `material_variants()` |
+| Change feed | `update() -> Changes` (document, outliner, selection, pose, interactivity): call after mutations; drains the core's journal cursor |
+| Viewport | `create_gpu() -> Result<Box<Gpu>>`, `Gpu::create_viewport(SurfaceHandle, w, h) -> Result<Box<Viewport>>` (AppKit `NSView*`, Win32 `HWND`, or an XCB window and connection), `Viewport::resize(w, h)`, `Viewport::render(document) -> Result<bool>`; input as `pointer_down/move/up(x, y, button, modifiers)`, `wheel`, `scroll`, `pinch`, `fly_key`/`fly_look`, and modal tools through `start_tool`, `type_value`, `confirm`, `cancel` |
+| Tasks | `Gpu::start_occlusion_bake(document, args_json)`, `start_image_conversion(document, args_json)` → `Box<Task>`: work on other threads; `label()`, `progress()`, `finished()`, `cancel()`, and `finish(document)` applies the result on the model thread as one undo step. Dropping a task cancels it |
+| Physics | `physics_start()`, `physics_step(seconds)`, `physics_stop()`, `physics_running()` (ADR-0029) |
 
 The frontend **never writes to the store directly**. A property edit runs a command
 (`node.rename`, `node.set_transform`), so it's undoable, scriptable and journaled like anything
-else. A generic `property.set(handle, column, value)` command can come with reflection-driven
-property editors.
+else. Reflection-driven editors (the inspector, ADR-0020) set any simple column with `table.set`
+`{table, row, column, value}`; on a column the active animation animates, it keys the current
+frame instead.
 
 ## Qt frontend responsibilities
 
-- Layout, docking, menus, theming, dialogs, file pickers (file *bytes* go to the core, not paths).
-- Mapping core **view-model tables** onto widgets. A generic `QAbstractItemModel` adapter turns
-  journal insert, delete and update records into `beginInsertRows` and `dataChanged` calls.
-- Providing native **surfaces** for viewports, and forwarding input events (pointer, wheel, key,
-  modifiers, tablet pressure) in Qt-neutral form.
+- Layout, docking, menus, theming, dialogs, file pickers (the bridge takes the chosen path;
+  `runtime::files` reads and writes it and resolves external resources next to it).
+- Mapping core **view models** onto widgets: the outliner is a `QTreeWidget` rebuilt from
+  `outliner()` when `update()` reports outliner changes; the inspector is built from `inspect()`'s
+  JSON.
+- Providing native **surfaces** for viewports, and forwarding input events (pointer, wheel,
+  trackpad scroll and pinch, typed keys for tools, modifiers) in Qt-neutral form.
 - Building menus and shortcuts from the **command registry**.
 - Hosting CPython and PySide6 for extensions (below).
 
@@ -117,6 +125,9 @@ maturin. Python reads any table through reflection and changes the document only
 ([ADR-0014](../adr/0014-reflection-and-the-python-surface.md)):
 
 - `Document()`, `Document.open(path)`, `save(path)`, `export_glb()`, `modified`;
+- `export(path, compression=None, quantize=True, …, textures=None, tangents=False)` with
+  File → Export…'s options, and `extensions()` (name, required, supported; ADR-0035);
+- `command_params(id)`, `last_operation()` and `adjust_last(**args)` (ADR-0049);
 - `commands()`, `can_run(id)`, `checked(id)` (whether a mode such as edit mode is on; `None` for
   ordinary commands), `run(id, **args)` (refusals raise `mishmesh.CommandError`), `undo()`,
   `redo()`, `undo_label`, `redo_label`;
@@ -176,8 +187,9 @@ document itself.
   scripts can register commands at any time. When the event loop goes idle the app compares the
   document's revision and the Python command registry's version with what it last saw, and
   refreshes the panels or adds menu entries.
-- Development builds put `frontend-qt/python` and the PySide6 build's site-packages on `sys.path`;
-  a packaged app will bundle both.
+- Development builds put `frontend-qt/python` and the PySide6 build's site-packages on `sys.path`.
+  Release packages are built without the embedded Python for now (`MISHMESH_PYTHON=OFF`,
+  ADR-0039): bundling a Python runtime, `frontend-qt/python` and PySide6 is left for later.
 
 ### Animation
 

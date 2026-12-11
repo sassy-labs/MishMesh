@@ -2231,7 +2231,7 @@ impl Renderer {
         }
     }
 
-    /// After the opaque meshes and before the blended ones.
+    /// First in its pass, with no depth test or write, so everything drawn after covers it.
     fn draw_background(
         &self,
         pass: &mut wgpu::RenderPass<'_>,

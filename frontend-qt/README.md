@@ -8,7 +8,7 @@ ADR-0011.
 ## What belongs here
 
 Layout, docking, menus, theming, dialogs, input translation, native viewport surfaces, Qt item-model
-adapters over the core's view-model tables, and (later) the embedded CPython with PySide6 extensions.
+adapters over the core's view-model tables, and the embedded CPython with PySide6 extensions.
 
 The viewport (`src/ViewportWindow.*`) is a `QWindow` the core renders into with wgpu. It currently
 works on macOS (Metal), Windows (DX12) and Linux on X11, XWayland included (Vulkan). On headless
@@ -73,7 +73,9 @@ across), turns to 5°, scale to tenths, each a tenth as large with Shift too.
 
 View → Environment Image lights the scene with an equirectangular HDR image (`.hdr` or `.exr`)
 instead of the built-in studio; the choice is remembered between sessions, not saved in files.
-View → Environment Light turns the environment's light off and on.
+View → Environment Light turns the environment's light off and on. View → Environment Background
+draws the environment behind the scene in the active view; dropping an `.hdr` or `.exr` file on the
+window loads it and turns that on.
 
 The toolbar holds the side panels' toggles at its ends and, in the middle, segmented controls
 (`src/SegmentedControl.*`) for the mode (Object or Edit: Tab), edit mode's select modes (Vertex,
@@ -146,13 +148,20 @@ work from standalone Python, in tests and in a later web build.
 
 ## Build
 
-Requirements: CMake ≥ 3.25, Ninja, a C++20 compiler, Rust (see `../core`), and vcpkg
-(`VCPKG_ROOT` set). Qt comes from vcpkg; no system Qt is needed (ADR-0009).
+Requirements: CMake ≥ 3.25, Ninja, a C++20 compiler, Rust 1.87+ (`core/Cargo.toml`'s
+`rust-version`), Python 3.10+ with its development files for the embedded interpreter (or configure
+with `-DMISHMESH_PYTHON=OFF`), and vcpkg (`VCPKG_ROOT` set). Qt comes from vcpkg; no system Qt is needed (ADR-0009).
 
 Some of Qt's dependencies are autotools ports (e.g. `libb2`), so vcpkg needs autotools on the host:
 
 - macOS: `brew install autoconf autoconf-archive automake libtool`
-- Debian/Ubuntu: `sudo apt install autoconf autoconf-archive automake libtool`
+- Debian/Ubuntu (with what Qt's `xcb` build needs, as CI installs it):
+  ```bash
+  sudo apt install ninja-build autoconf autoconf-archive automake libtool bison flex gperf \
+    pkg-config '^libxcb.*-dev' libx11-xcb-dev libx11-dev libxext-dev libxi-dev libxrender-dev \
+    libxkbcommon-dev libxkbcommon-x11-dev libglu1-mesa-dev libegl1-mesa-dev libgl1-mesa-dev \
+    libltdl-dev
+  ```
 - Windows: nothing extra (vcpkg fetches MSYS2 itself)
 
 `qtbase` requests the `freetype` feature because Qt only builds the `offscreen` platform plugin with
@@ -167,6 +176,14 @@ ports and CMake's linker flags pick them up.
 cmake --preset dev
 cmake --build --preset dev
 ```
+
+The app lands in `build/dev` (`MishMesh.app` on macOS). `--preset release` builds RelWithDebInfo
+into `build/release`, as CI does; `scripts/package.sh build/release VERSION dist` packages it (a
+`.dmg`, `.zip` or AppImage, without Python).
+
+For screenshots and debugging, `MISHMESH_SCREENSHOT=out.png` saves an image of the window once it
+settles, then quits (`src/main.cpp` lists the `MISHMESH_SCREENSHOT_*` options that set it up), and
+`MISHMESH_BUNDLED_SYMBOLS=1` shows the bundled stand-in icons on macOS instead of SF Symbols.
 
 On Windows, configure from a *Developer PowerShell for VS* so Ninja picks up MSVC.
 
@@ -203,8 +220,11 @@ mishmesh_qt.add_dock(button, "Box Tools", area="left")
 UI extensions use PySide6 built from source against this Qt (ADR-0008). On macOS:
 
 ```bash
-scripts/build-pyside6.sh    # after the first configure, which installs Qt
+scripts/build-pyside6.sh    # after the dev preset's first configure, which installs Qt
 ```
+
+It needs `uv`, and assumes Apple silicon and Homebrew's Python 3.13; pass `--qt-prefix` and
+`--python` otherwise.
 
 It fetches pyside-setup at the tag matching Qt, Qt's prebuilt libclang and the build requirements
 into `frontend-qt/build/pyside6/` (about 6 GB, 5 of them libclang, which is only needed to build),

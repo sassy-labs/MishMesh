@@ -33,8 +33,10 @@ Tables are declared as structs with `#[derive(Table)]` (`mishmesh-store-derive`,
 `mishmesh_store::Table`). Each field becomes a column, in field order, with a `Column<T, V>`
 constant named after it (`Node::PARENT`). `#[index]` marks foreign keys to index, and
 `#[table(class = …, chunk_rows = …, name = "…")]` sets the policy. The derive also implements `Row`,
-so a whole row can be inserted (`tx.insert_row(Node { … })`) and read (`get_row`) at once. The math
-types below (`Str`, `Vec3`, `Quat`) are placeholders until the document schema picks them:
+so a whole row can be inserted (`tx.insert_row(Node { … })`) and read (`get_row`) at once. The
+example is simplified: `mishmesh-document`'s `Node` uses `Option<String>`, `[f32; 3]` and
+`[f32; 4]` (x, y, z, w), and has more columns (`transform_storage`, `weights`, `extras`,
+`extensions`):
 
 ```rust
 #[derive(Table)]
@@ -54,15 +56,18 @@ pub struct Node {
 ```
 
 Together with the store, this gives **runtime reflection**: table name, class, column names and value
-type names (`Read::schema`). Enum variants and docs come later. Reflection is a core requirement, not
+type names (`Read::schema`), and how to show each value (`Hint`: colour, angle, index, optional,
+or an enum's variants as choices; ADR-0020). Docs come later. Reflection is a core requirement, not
 an extra. The bindings (cxx for Qt, Python), generic property editors, serialisation and the undo
 history display all work from it.
 
-### Column value types (reflectable set)
+### Column value types
 
-`bool`, `i32`, `u32`, `f32`, `Vec2/3/4`, `Quat`, `Mat4`, `Color3/4` (always linear),
-`Handle(Table)`, `Option<Handle(Table)>`, `Str` (shared, immutable), `Enum(EnumId)`, `OrderKey`,
-`Json` (for `extras`), and `BlobRef` (image bytes and the like).
+Any type implementing `Reflect` (and `Clone + Default + Send + Sync`) can be a column value
+(`Value`). Reflection shows it as a `Dynamic`: none, bool, integer, float, string, list, a map of
+named fields, a handle (table and packed id), or a summary of bulk data (accessor values, image
+bytes, polygon forms), which is read whole through dedicated readers. Colours are always linear.
+`extras` and `extensions` are JSON (`Arc<serde_json::Value>`).
 
 ## Table classes
 
@@ -125,15 +130,15 @@ elements or 64 KiB) for mesh element data. Benchmarks will pick the actual numbe
 
 | glTF                         | Store representation                                                                  |
 |------------------------------|----------------------------------------------------------------------------------------|
-| `asset`                      | `Asset` singleton row: version, generator, copyright, min version, default scene, `extensionsUsed`/`Required`, and the root object's extras and extensions |
-| `scenes`, `scene`            | `Scene` + `SceneRoot(scene, node, order)`; `Document.active_scene`                     |
-| `nodes`                      | `Node` (above). `matrix` is decomposed to TRS on import, which the glTF spec guarantees is possible |
+| `asset`                      | `Asset` singleton row: version, generator, copyright, min version, default scene, `extensionsUsed`/`Required`, the root object's extras and extensions, where a saved `.gltf` keeps its buffer (`buffer_storage`: a file or a data URI; `buffer_uri`, ADR-0036), and the timeline's `frame_rate` (ADR-0016). The versions are kept as opened (a 2.1 `minVersion` opens); export writes `minVersion` only when it's "2.0" (ADR-0062) |
+| `scenes`, `scene`            | `Scene` + `SceneRoot(scene, node, order)`; `Asset.default_scene`. The scene the editor shows is viewing state, a session `ViewedScene` row (ADR-0020) |
+| `nodes`                      | `Node` (above). A `matrix` is decomposed to TRS on import, which the glTF spec guarantees is possible, and `transform_storage` remembers it, so Save writes a matrix again (TRS for animated nodes, ADR-0045). A glTF 2.1 `externalAsset` is merged on open: the external file's scene roots become the node's children (ADR-0062) |
 | `node.weights`               | `Node.weights` column (`Option`, so "not set" stays distinct from empty)                |
 | `meshes`                     | `Mesh` (name, default weights, and the polygon form once promoted) → mesh data, see [04](04-mesh-representation.md) |
-| `meshes[].primitives`        | Part of the mesh's *primitive form*. Not a document table, because for edited meshes it is derived |
+| `meshes[].primitives`        | `Primitive(mesh, order, mode, material, indices, attributes, targets)`, the mesh's *primitive form*. For a mesh with a polygon form its rows are derived again on every edit, in the same transaction ([04](04-mesh-representation.md)) |
 | `accessors` / `bufferViews` / `buffers` | **Not stored.** Decoded into typed columns on import, with *encoding hints* (component type, normalised, quantisation) kept for export. Compressed buffer views (`EXT_`/`KHR_meshopt_compression`) are decoded first, through meshoptimizer, and save uncompressed (ADR-0017). Normals and tangents out of meshopt's octahedral filter are normalized again; 8-bit ones save as 16-bit, since 8 bits can't keep them unit length enough for validators. Draco-compressed primitives (`KHR_draco_mesh_compression`) decode through draco-oxide into the encodings their accessors declare, and save uncompressed too. File → Export… can compress a copy with either (ADR-0018, `gltf::Compression`) |
 | `materials`                  | `Material`: PBR metallic-roughness factors, `TextureRef`s (texture, texCoord set, scale/strength, optional `KHR_texture_transform`), alpha mode/cutoff, double-sided, emissive |
-| `textures`, `samplers`, `images` | `Texture(sampler, source)`, `Sampler` (GL enum values), `Image(name, mime, uri, data)`: the file's bytes, plus its URI if it was external. Decoded pixels will be Derived. KTX2 images (`KHR_texture_basisu`) are transcoded on open through basisu and kept as PNG (a `.ktx2` URI becomes `.png`); a texture's KTX2 source wins over its fallback (ADR-0017) |
+| `textures`, `samplers`, `images` | `Texture(sampler, source)`, `Sampler` (GL enum values), `Image(name, mime, storage, uri, data)`: the file's bytes, and where Save keeps them (`Buffer`, a `File` named by `uri`, made safe and unique on save, or a `DataUri`; ADR-0036). Pixels are decoded on demand, not stored. KTX2 images (`KHR_texture_basisu`) are transcoded on open through basisu and kept as PNG (a `.ktx2` URI becomes `.png`); a texture's KTX2 source wins over its fallback (ADR-0017). File → Export… can encode them to KTX2 again (ADR-0033) |
 | `cameras`                    | `Camera` (perspective or orthographic parameters)                                      |
 | PBR material extensions      | One attached table per extension, a row per material that uses it, with the extension's factors and `TextureRef`s (ADR-0018): `MaterialIor`, `MaterialSpecular`, `MaterialClearcoat` (its normal texture's scale in `clearcoat_normal_scale`), `MaterialSheen`, `MaterialTransmission`, `MaterialVolume` (no `attenuation_distance` is infinite), `MaterialIridescence`, `MaterialAnisotropy`, `MaterialDispersion`, `MaterialDiffuseTransmission`. glTF I/O reads and writes them from one field-by-field description per extension (`gltf/src/materials.rs`), through reflection |
 | `KHR_lights_punctual`        | `Light` (kind, linear colour, intensity in candela or lux, optional range, spot cone angles) from the root extension's list, and `NodeLight(node, light)` for each node that places one; deleting the node or the light deletes the link (ADR-0017) |
@@ -146,16 +151,21 @@ elements or 64 KiB) for mesh element data. Benchmarks will pick the actual numbe
 | `animations`                 | `Animation`, `AnimationChannel(target node, path)`, `AnimationSampler(interpolation, times, values)`. Times and values are bulk columns |
 | `KHR_gaussian_splatting`     | `PrimitiveSplats(primitive, kernel, color_space, projection, sorting_method, extensions)` for each points primitive that's a set of 3D Gaussian splats; the splats themselves are the primitive's attributes (`KHR_gaussian_splatting:ROTATION`, `:SCALE`, `:OPACITY`, `:SH_DEGREE_l_COEF_m`), kept in their encodings like any attribute. Points primitives aren't promoted to the polygon form, so the primitive handle is stable |
 | `KHR_animation_pointer`      | `ChannelPointer(channel, node \| material \| light \| camera, path)`: a pointer channel's (path `pointer`) property, by its owner and its path below the owner in glTF's object model (such as `pbrMetallicRoughness/baseColorFactor`). `gltf::pointer` maps a path to the column it names (with fields within the value, such as a texture reference's transform) for every property the object model lets animate, core and extension ones. Export writes the pointer with the owner's index in the saved file; a deleted owner leaves the row naming nothing, and export leaves its channel out. Pointers MishMesh can't resolve stay in the channel's target extensions. Playback writes node transforms and weights into the pose as other channels do, and everything else into derived `PropertyPose(table, row, column, fields, value)` rows; `runtime::posed::Posed`, a `Read` that overlays them on their columns, is how the viewport (drawing, lights, picking) reads the document |
+| `KHR_implicit_shapes`, `KHR_physics_rigid_bodies` | `Shape` (box, sphere, capsule, cylinder, plane), `PhysicsMaterial`, `CollisionFilter` and `PhysicsJoint` from the root lists; per node `RigidBody`, `Collider`, `Trigger` and `NodeJoint`. A collider's or trigger's geometry is a shape or a mesh (ADR-0061). Rapier simulates the bodies as viewing state; applying the simulation writes node transforms (ADR-0029) |
+| `KHR_materials_pbrSpecularGlossiness` | Converted to metallic-roughness on import, factors and textures (`gltf/src/spec_gloss.rs`); not written back |
+| `KHR_interactivity`          | Kept as JSON and saved unchanged; edits that delete objects its graphs may name by index are reported (ADR-0019) |
 | `extras`                     | An `extras` JSON column on every table (plus extra columns for nested objects such as `pbrMetallicRoughness` and channel targets) |
 | supported `extensions`       | Typed data (ADR-0017), taken out of the owner's `extensions` JSON on import and written back on export, which lists them in `extensionsUsed` where the document uses them: `KHR_texture_transform` as `TextureRef.transform` (offset, rotation, scale, texCoord override); `KHR_materials_emissive_strength` as `MaterialEmissiveStrength(material, strength)`; `KHR_materials_unlit` as `MaterialUnlit(material)`; `KHR_mesh_quantization` as the accessors' encodings, so it's required on export when a position, normal, tangent or texture coordinate is stored in an encoding core glTF doesn't allow |
 | unknown `extensions`         | An `extensions` JSON column next to every `extras`, written back on export (ADR-0012) |
 
 The tables are `#[derive(Table)]` structs in `mishmesh-document`; each struct's `Default` uses glTF's defaults, and `register()` adds the cascades (a node's subtree, a mesh's primitives, and so on).
 
-**Session** tables: `SelectedNode(node, sequence)` (the active node has the highest sequence).
-Later: `ViewportCamera`, `ToolState`. **Derived** tables: `OutlinerRow` (the outliner's view model,
-rebuilt from the journal by `Document::update`). Later: `WorldTransform`, `WorldBounds`,
-`MeshRenderForm`, `ImagePixels`.
+**Session** tables (in `mishmesh-runtime`): `SelectedNode(node, sequence)` (the active node has
+the highest sequence), `EditMode`, `ValueEdit`, `MorphEdit`, `BrushState`, `ProportionalState`,
+`Playback`, `PoseOverride`, `ShownVariant`, `ViewedScene` and `PhysicsPose`. View cameras belong to
+each `Viewport`, not to a table. **Derived** tables: `OutlinerRow` (the outliner's view model),
+`NodePose` and `PropertyPose` (the animation pose), rebuilt from the journal by
+`Document::update` and `maintain`. Later: `WorldTransform`, `WorldBounds`.
 
 ## Why not an off-the-shelf ECS or database?
 

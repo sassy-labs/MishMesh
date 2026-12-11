@@ -27,8 +27,9 @@ points, edges, and attributes on points, edges, faces or corners. So every `Mesh
 3. **Edit.** The polygon form is authoritative. A derive system rebuilds the primitive form
    incrementally: it triangulates faces, splits points wherever corner attributes differ, and groups
    faces by material slot into primitives.
-4. **Export.** Writes the primitive form. **Save** (native) also stores the polygon form, in the
-   private `MISHMESH_editable_mesh` mesh extension (see Native save below).
+4. **Export.** Writes the primitive form (File → Export… can add MikkTSpace tangents, ADR-0034).
+   **Save** (native) also stores the polygon form, in the private `MISHMESH_editable_mesh` mesh
+   extension (see Native save below).
 
 The data model doesn't depend on any glTF extension. Quads and n-gons are first-class in the polygon
 form whatever the file format can carry.
@@ -88,10 +89,12 @@ those are on the near-term roadmap.
 The primitive form is a list of primitives, each with typed attribute columns (`POSITION: Vec3`,
 `NORMAL: Vec3`, `TANGENT: Vec4`, `TEXCOORD_n: Vec2`, `COLOR_n: Vec4`, `JOINTS_n: [u16;4]`,
 `WEIGHTS_n: Vec4`, custom `_NAME`), an optional index column, mode and material, plus morph target
-deltas. Columns hold *decoded* values. An `Encoding` descriptor per attribute (component type,
-normalised, sparse-on-import) lets export reproduce a comparable encoding.
+deltas. Columns hold *decoded* values. An `Encoding` per attribute (component type, normalised,
+element kind) lets export reproduce a comparable encoding. Morph target accessors are written
+sparse when that's smaller, whatever the file had (ADR-0038). File → Export… can add MikkTSpace
+`TANGENT`s where a material needs them; tangents are never stored (ADR-0034).
 
-## Current state (M5)
+## Current state
 
 Decided in [ADR-0013](../adr/0013-polygon-form-per-mesh-value.md).
 
@@ -100,7 +103,8 @@ Decided in [ADR-0013](../adr/0013-polygon-form-per-mesh-value.md).
   material slot means). Element tables are slot columns with free lists, in copy-on-write chunks of
   4096 elements, created on first use. Ids are local slot indices that stay put. Cloning copies
   chunk pointers; an unchanged chunk is still the same `Arc`, which is how GPU mirrors will find
-  what changed. Selection is a flag column per domain (point, edge, face).
+  what changed. Selection is a flag column per domain (point, edge, face), plus an optional soft
+  amount per point (ADR-0055).
 - **Topology:** BMesh-style as above: points hold one disk edge, edges link into both endpoints'
   disk cycles and hold one radial corner, corners link next/prev in their face and around their
   edge's radial cycle. `add_face` creates missing edges; `remove_face`, `remove_edge` and
@@ -139,21 +143,25 @@ Decided in [ADR-0013](../adr/0013-polygon-form-per-mesh-value.md).
 - **Editing:** every change goes through `edit::modify`, which edits a copy of the polygon form,
   recomputes the `NORMAL`s that depend on moved points (angle-weighted face normals, smooth across
   edges that aren't sharp or non-manifold) and derives the primitives again, all in one
-  transaction. `Document::move_points` is the first such edit; the viewport's gizmo drives it.
+  transaction. `Document::move_points` (the gizmo, Sculpt) and `paint_joint_weights` (Weight
+  Paint) are the direct edits. Within a brush stroke the derived primitives' changed attributes
+  are updated in place, and derived again when the stroke ends (ADR-0030).
 - **Delete** (`mesh.delete`: X, ⌫, ⌘⌫ or forward delete) removes the selected elements of the
   current select domain with what's built on them, as Blender does: points take their edges and
   faces; edges take their faces and points left without edges; faces take edges and points only
   they used. Normals around the hole are recomputed. Loose edges and points stay in the polygon
   form but derive to nothing yet, so they only show in edit mode. A mesh left without faces
   exports without the mesh (glTF needs at least one primitive), and its nodes without one.
-- **Extrude** (`mesh.extrude`: E) works like Blender's extrude region, but in place: the selected
-  faces move onto copies of their rim points, joined to the old rim by side faces; selected edges
-  outside them become faces and lone selected points edges. Points inside the region aren't
-  copied. The copy is left selected for the gizmo to pull out (a second undo step; a Blender-style
-  move that follows the mouse can come later). Corner values (UVs, normals) are copied from the
-  faces they grow out of, edge sharpness carries over, and a rising edge is sharp where the
-  surface it leaves has a sharp edge, so a flat-shaded box extrudes flat and a smooth surface
-  smooth. Normals stay as copied until the faces have area.
+- **Extrude** (`mesh.extrude`: E) works like Blender's extrude region: the selected faces move
+  onto copies of their rim points, joined to the old rim by side faces; selected edges outside
+  them become faces and lone selected points edges. Points inside the region aren't copied. The
+  copy is left selected. In the viewport it's a modal tool: the copy follows the pointer along
+  the selection's normal (in Local orientation) or in the view's plane, a typed distance sets it
+  (ADR-0049), and a click or Return confirms as one undo step. The command takes an `offset` for
+  scripts and Adjust Last Operation; without one it extrudes in place. Corner values (UVs,
+  normals) are copied from the faces they grow out of, edge sharpness carries over, and a rising
+  edge is sharp where the surface it leaves has a sharp edge, so a flat-shaded box extrudes flat
+  and a smooth surface smooth. Normals stay as copied until the faces have area.
 - **Inset** (`mesh.inset`: I) insets the selected faces as one region, as Blender's default: the
   same split as extrude, faces only, with border faces between the old rim and its copy and no new
   sharp edges. `PolygonMesh::inset_offsets` gives each inner rim point its direction in the faces'
@@ -203,11 +211,31 @@ Decided in [ADR-0013](../adr/0013-polygon-form-per-mesh-value.md).
   Khronos validator reports no errors or warnings, only infos for the unknown extension and the
   accessors only it uses. Every mesh of the Khronos samples, promoted, saved and opened again,
   comes back identical (`gltf/tests/editable_mesh.rs`, ignored by default).
+- **More operations on the polygon form** (each one undo step, needing nothing new from undo,
+  derive or export):
+  - *Add → Mesh shapes* (plane, cube, UV and ico spheres, cylinder, cone, torus), *subdivide*
+    (simple and smooth), *bevel* and *decimate* (ADR-0030).
+  - *Knife* and *bisect* (`mesh.knife`, `mesh.bisect`) cut faces along chords, through the mesh
+    crate's `slice` module (ADR-0032).
+  - *Separate* (`mesh.separate`: P) moves the selected faces into a mesh of their own, on a new
+    node (ADR-0052).
+  - *Generate UVs* (`uv.generate`: Smart UV Project or Cube Projection) writes a new UV set, and
+    `mesh.remove_attribute` removes a vertex attribute (ADR-0040).
+  - *Join*, *Join Primitives*, *Separate Primitives* and *Replace Material* restructure meshes
+    from object mode (ADR-0044).
+- **Selecting and moving:** box select (B, or an Option/Alt drag) and paint select (C)
+  (ADR-0051); proportional editing (`mesh.proportional`: O), a setting with a radius and a
+  falloff that moves points near the selection with it (ADR-0054); soft selection, amounts
+  painted with Option/Alt in paint select that moves and proportional editing follow (ADR-0055).
+- **Brushes:** Sculpt and Weight Paint are modes of edit mode (a session `BrushState` row); skin
+  weights are `JOINTS_0`/`WEIGHTS_0` point attributes (ADR-0030).
+- **Typed values:** modal tools take typed values (`5cm`, `0.1*2`), and commands with parameters
+  can be adjusted after they ran (Adjust Last Operation, ADR-0049).
 - **Not yet:** edge slide; corner value interpolation for inset.
 
 ## Core glTF primitive modes
 
 All seven modes are supported in the primitive form: points, lines, line loop, line strip,
 triangles, triangle strip, triangle fan. Only triangle-based modes promote to faces. Line and point
-primitives are kept as primitive-form-only data, with loose edges and points in the polygon form as a
-later option.
+primitives are kept as primitive-form-only data. Loose edges and points exist in the polygon form,
+but don't derive to line or point primitives yet.
