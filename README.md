@@ -5,9 +5,10 @@ A glTF-native editor and modeller for real-time 3D.
 The aim is a "Blender for real-time 3D": glTF's scene, material and animation model is the native model,
 not an export target. Every feature is judged by whether it helps make assets for real-time engines.
 
-> Status: **early, in active development.** Milestones M0–M10 of the [roadmap](docs/roadmap.md) are done (native Wayland aside):
-> glTF import and export, a PBR viewport, polygon modelling, animation, Python scripting and glTF's
-> extensions. [`docs/open-questions.md`](docs/open-questions.md) lists what still needs a decision.
+> Status: **early, in active development.** glTF import and export, a PBR viewport, polygon
+> modelling, animation, physics, Python scripting and glTF's extensions work (see [Features](#features)).
+> The [roadmap](docs/roadmap.md) lists what's planned next, and
+> [`docs/open-questions.md`](docs/open-questions.md) what still needs a decision.
 
 ## glTF support
 
