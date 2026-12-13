@@ -68,6 +68,7 @@ short and get superseded rather than rewritten. Status is one of
 | [0060](0060-origin-to-geometry.md) | Origin to Geometry | **Accepted** | — |
 | [0061](0061-colliders-name-meshes.md) | Colliders name meshes; kinematic bodies move at their velocity | **Accepted** | — |
 | [0062](0062-gltf-2-1-draft.md) | glTF 2.1 (draft): GLBv3, chunk buffers and external assets | **Accepted** | — |
+| [0063](0063-gltf-2-1-in-full.md) | glTF 2.1 (draft) in full: the rest of the draft, and saving as 2.1 | **Accepted** | — |
 
 ## Template
 

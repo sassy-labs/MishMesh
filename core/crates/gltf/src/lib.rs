@@ -54,7 +54,7 @@ pub use compress::{Compression, Quantization};
 pub use container::{GlbVersion, base64_decode, base64_encode, percent_decode};
 pub use export::{
     ExportOptions, GENERATOR, GltfFiles, export_glb, export_glb_with, export_gltf,
-    export_gltf_embedded, export_gltf_with, safe_relative_uri,
+    export_gltf_embedded, export_gltf_with, safe_relative_uri, writes_gltf_2_1,
 };
 pub use extension_use::{ExtensionUse, extensions_in_use, is_own_extension, remove_extension};
 pub use ktx2::{Ktx2Mode, TextureCompression};

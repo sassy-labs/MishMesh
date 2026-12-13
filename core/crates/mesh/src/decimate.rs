@@ -40,6 +40,9 @@ fn subset(data: &AttributeData, kept: &[u32]) -> AttributeData {
         Values::F32(v) => Values::F32(pick().map(|i| v[i]).collect()),
         Values::U32(v) => Values::U32(pick().map(|i| v[i]).collect()),
         Values::I32(v) => Values::I32(pick().map(|i| v[i]).collect()),
+        Values::F64(v) => Values::F64(pick().map(|i| v[i]).collect()),
+        Values::I64(v) => Values::I64(pick().map(|i| v[i]).collect()),
+        Values::U64(v) => Values::U64(pick().map(|i| v[i]).collect()),
     };
     AttributeData {
         encoding: data.encoding,

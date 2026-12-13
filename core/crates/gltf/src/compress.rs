@@ -612,6 +612,8 @@ fn add_attribute(
         ComponentType::I16 => add!(i16),
         ComponentType::U16 => add!(u16),
         ComponentType::U32 => add!(u32),
+        // Draco has no 64-bit or half types: such primitives stay uncompressed.
+        _ => return None,
     })
 }
 

@@ -52,6 +52,13 @@ pub struct Root {
     /// glTF 2.1 (draft): other glTF assets that nodes include.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub external_assets: Vec<ExternalAsset>,
+    /// glTF 2.1 (draft): shapes for bounding volumes and physics, as `KHR_implicit_shapes` has
+    /// them, plus `mesh` and `convexMesh`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<Value>,
+    /// glTF 2.1 (draft): file-unique IDs, each `{"pointer": "/nodes/0"}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unique_ids: Option<Map<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extensions: Extensions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,6 +75,9 @@ pub struct Asset {
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_version: Option<String>,
+    /// glTF 2.1 (draft): an image showing the asset, by index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extensions: Extensions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -280,6 +290,9 @@ pub struct Material {
     pub emissive_texture: Option<TextureInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub emissive_factor: Option<[f32; 3]>,
+    /// glTF 2.1 (draft): `KHR_materials_emissive_strength`'s, promoted to the core.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emissive_strength: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alpha_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -385,6 +398,9 @@ pub struct Node {
     /// `visible`, promoted to the core.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
+    /// glTF 2.1 (draft): a shape, placed in the node's space, enclosing its geometry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounding_volume: Option<Value>,
     /// glTF 2.1 (draft): the external asset whose default scene this node includes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_asset: Option<u32>,

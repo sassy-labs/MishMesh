@@ -69,6 +69,22 @@ pub fn promotes(mode: PrimitiveMode) -> bool {
     )
 }
 
+/// Whether a primitive has attribute or morph target values of glTF 2.1's 64-bit types.
+pub fn has_wide_values(primitive: &Primitive) -> bool {
+    primitive
+        .attributes
+        .iter()
+        .chain(primitive.targets.iter().flatten())
+        .any(|(_, data)| {
+            matches!(
+                data.values,
+                mishmesh_mesh::primitive::Values::F64(_)
+                    | mishmesh_mesh::primitive::Values::I64(_)
+                    | mishmesh_mesh::primitive::Values::U64(_)
+            )
+        })
+}
+
 /// A promoted polygon form and the primitives it came from.
 pub type Promoted = (EditableMesh, Vec<Handle<Primitive>>);
 
@@ -83,7 +99,9 @@ pub fn promoted_form(read: &impl Read, mesh: Handle<Mesh>) -> Result<Option<Prom
             promoted.push((handle, row));
         }
     }
-    if promoted.is_empty() {
+    // The polygon form holds 32-bit values: glTF 2.1's 64-bit ones keep the primitives as they
+    // are.
+    if promoted.is_empty() || promoted.iter().any(|(_, row)| has_wide_values(row)) {
         return Ok(None);
     }
     let inputs: Vec<PromoteInput> = promoted

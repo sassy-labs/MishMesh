@@ -178,6 +178,12 @@ impl PolygonMesh {
                 Values::F32(v) => AttributeValues::F32(scatter(v, width, ids)),
                 Values::U32(v) => AttributeValues::U32(scatter(v, width, ids)),
                 Values::I32(v) => AttributeValues::I32(scatter(v, width, ids)),
+                Values::F64(_) | Values::I64(_) | Values::U64(_) => {
+                    return Err(format!(
+                        "{} has 64-bit values, which the polygon form doesn't hold",
+                        attribute.name
+                    ));
+                }
             };
             let index = mesh.add_attribute(
                 &attribute.name,

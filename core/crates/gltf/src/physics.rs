@@ -21,7 +21,7 @@ fn number(value: &Value, key: &str, default: f32) -> f32 {
         .map_or(default, |v| v as f32)
 }
 
-fn vector<const N: usize>(value: &Value, key: &str, default: [f32; N]) -> [f32; N] {
+pub(crate) fn vector<const N: usize>(value: &Value, key: &str, default: [f32; N]) -> [f32; N] {
     let Some(array) = value.get(key).and_then(Value::as_array) else {
         return default;
     };
@@ -76,19 +76,37 @@ fn combine_json(c: Combine) -> &'static str {
     }
 }
 
+/// A shape of the root list: implicit, or a mesh (glTF 2.1's `mesh` and `convexMesh` shapes,
+/// `true` for convex).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ShapeRef {
+    Implicit(Handle<Shape>),
+    Mesh(Handle<Mesh>, bool),
+}
+
 /// The root lists, in file order, for nodes to refer to.
 #[derive(Default)]
 pub(crate) struct Roots {
-    shapes: Vec<Handle<Shape>>,
+    shapes: Vec<Option<ShapeRef>>,
     materials: Vec<Handle<PhysicsMaterial>>,
     filters: Vec<Handle<CollisionFilter>>,
     joints: Vec<Handle<PhysicsJoint>>,
 }
 
+impl Roots {
+    /// The shape at `index` in the root list.
+    pub(crate) fn shape(&self, index: usize) -> Option<ShapeRef> {
+        self.shapes.get(index).copied().flatten()
+    }
+}
+
 /// Imports the root-level shapes, physics materials, collision filters and joint definitions.
+/// Shapes are glTF 2.1's core `shapes` when the file has them, else `KHR_implicit_shapes`'.
 pub(crate) fn import_roots(
     tx: &mut Transaction<'_>,
     extensions: Option<&Map<String, Value>>,
+    core_shapes: &[Value],
+    meshes: &[Handle<Mesh>],
 ) -> Roots {
     let mut roots = Roots::default();
     let list = |name: &str, key: &str| -> Vec<Value> {
@@ -96,8 +114,23 @@ pub(crate) fn import_roots(
             .and_then(|e| e.get(name)?.get(key)?.as_array().cloned())
             .unwrap_or_default()
     };
-    for shape in list(SHAPES, "shapes") {
+    let shapes = if core_shapes.is_empty() {
+        list(SHAPES, "shapes")
+    } else {
+        core_shapes.to_vec()
+    };
+    for shape in shapes {
         let kind = shape.get("type").and_then(Value::as_str).unwrap_or("box");
+        if let "mesh" | "convexMesh" = kind {
+            let mesh = shape
+                .get(kind)
+                .and_then(|params| params.get("mesh")?.as_u64())
+                .and_then(|i| meshes.get(i as usize).copied());
+            roots
+                .shapes
+                .push(mesh.map(|mesh| ShapeRef::Mesh(mesh, kind == "convexMesh")));
+            continue;
+        }
         let params = shape.get(kind).cloned().unwrap_or(Value::Null);
         let defaults = Shape::default();
         let mut row = Shape {
@@ -139,7 +172,9 @@ pub(crate) fn import_roots(
                 row.size = vector(&params, "size", defaults.size);
             }
         }
-        roots.shapes.push(tx.insert_row(row));
+        roots
+            .shapes
+            .push(Some(ShapeRef::Implicit(tx.insert_row(row))));
     }
     for material in list(RIGID_BODIES, "physicsMaterials") {
         roots.materials.push(
@@ -212,18 +247,25 @@ fn geometry(
             .and_then(Value::as_u64)
             .map(|i| i as usize)
     };
+    let convex_hull = geometry
+        .get("convexHull")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    // glTF 2.1's `mesh` and `convexMesh` shapes are the extension's own mesh geometry.
+    match index("shape").and_then(|i| roots.shape(i)) {
+        Some(ShapeRef::Mesh(mesh, convex)) => return (None, Some(mesh), convex),
+        Some(ShapeRef::Implicit(shape)) => return (Some(shape), None, convex_hull),
+        None => {}
+    }
     (
-        index("shape").and_then(|i| roots.shapes.get(i).copied()),
+        None,
         index("mesh")
             .and_then(|i| meshes.get(i).copied())
             .or_else(|| {
                 let node = index("node").and_then(|i| nodes.get(i).copied())?;
                 tx.get(Node::MESH, node).ok().copied().flatten()
             }),
-        geometry
-            .get("convexHull")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        convex_hull,
     )
 }
 
@@ -297,6 +339,13 @@ pub(crate) struct Indices {
     materials: HashMap<Handle<PhysicsMaterial>, usize>,
     filters: HashMap<Handle<CollisionFilter>, usize>,
     joints: HashMap<Handle<PhysicsJoint>, usize>,
+}
+
+impl Indices {
+    /// A shape's index in the root list.
+    pub(crate) fn shape(&self, shape: Handle<Shape>) -> Option<usize> {
+        self.shapes.get(&shape).copied()
+    }
 }
 
 fn named(
@@ -433,13 +482,15 @@ pub(crate) fn export_roots(read: &impl Read) -> (Option<Value>, Option<Value>, I
 }
 
 /// A node's `KHR_physics_rigid_bodies`, if it has any physics. `node_index` and `mesh_index`
-/// give other nodes' and meshes' indices in the file.
+/// give other nodes' and meshes' indices in the file. With `mesh_shape` (glTF 2.1 output), mesh
+/// geometry names the core `mesh` or `convexMesh` shape it gives.
 pub(crate) fn export_node(
     read: &impl Read,
     node: Handle<Node>,
     indices: &Indices,
     node_index: &dyn Fn(Handle<Node>) -> Option<u32>,
     mesh_index: &dyn Fn(Handle<Mesh>) -> Option<u32>,
+    mesh_shape: Option<&dyn Fn(Handle<Mesh>, bool) -> Option<u32>>,
 ) -> Option<Value> {
     let mut object = Map::new();
     let geometry = |shape: Option<Handle<Shape>>, mesh: Option<Handle<Mesh>>, convex: bool| {
@@ -447,7 +498,11 @@ pub(crate) fn export_node(
         if let Some(i) = shape.and_then(|s| indices.shapes.get(&s)) {
             g.insert("shape".into(), json!(i));
         }
-        if let Some(i) = mesh.and_then(mesh_index) {
+        if let (Some(mesh), Some(mesh_shape)) = (mesh, mesh_shape) {
+            if let Some(i) = mesh_shape(mesh, convex) {
+                g.insert("shape".into(), json!(i));
+            }
+        } else if let Some(i) = mesh.and_then(mesh_index) {
             g.insert("mesh".into(), json!(i));
             if convex {
                 g.insert("convexHull".into(), json!(true));

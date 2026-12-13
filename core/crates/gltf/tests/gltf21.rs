@@ -344,24 +344,360 @@ fn external_assets_must_be_gltf() {
     assert!(error.contains("not a glTF file"), "{error}");
 }
 
+/// The JSON `export_glb` writes for `store`.
+fn written(store: &Store) -> Value {
+    let glb = export_glb(store);
+    let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    serde_json::from_slice(&glb[20..20 + json_length]).unwrap()
+}
+
+fn used(written: &Value, extension: &str) -> bool {
+    written["extensionsUsed"]
+        .as_array()
+        .is_some_and(|used| used.iter().any(|e| e == extension))
+}
+
 #[test]
-fn min_version_2_1_loads_and_saves_as_2_0() {
+fn min_version_2_1_saves_promoted_features_in_their_core_form() {
     let mut file = triangle("Tri", json!({ "byteLength": 36, "uri": "tri.bin" }));
     file["asset"]["minVersion"] = json!("2.1");
+    file["nodes"][0]["visible"] = json!(false);
+    file["materials"] = json!([{ "emissiveFactor": [1.0, 1.0, 1.0], "emissiveStrength": 5.0 }]);
+    file["meshes"][0]["primitives"][0]["material"] = json!(0);
     let files = HashMap::from([("tri.bin", triangle_bin())]);
     let store = open(file.to_string().as_bytes(), &files).unwrap();
-    let glb = export_glb(&store);
-    let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    let written: Value = serde_json::from_slice(&glb[20..20 + json_length]).unwrap();
-    assert_eq!(written["asset"]["version"], "2.0");
-    assert!(written["asset"].get("minVersion").is_none());
+    let written = written(&store);
+    assert_eq!(written["asset"]["version"], "2.1");
+    assert_eq!(written["asset"]["minVersion"], "2.1");
+    assert_eq!(written["nodes"][0]["visible"], false);
+    assert_eq!(written["materials"][0]["emissiveStrength"], 5.0);
+    assert!(!used(&written, "KHR_node_visibility"));
+    assert!(!used(&written, "KHR_materials_emissive_strength"));
     assert!(written.get("files").is_none() && written.get("externalAssets").is_none());
+    // And they read back as they were.
+    let reopened = open(&export_glb(&store), &no_files()).unwrap();
+    assert!(!visible(&reopened, node_named(&reopened, "Tri")[0]));
 
     file["asset"]["minVersion"] = json!("2.2");
     assert!(matches!(
         open(file.to_string().as_bytes(), &files),
         Err(ImportError::UnsupportedVersion(_))
     ));
+}
+
+#[test]
+fn version_2_1_without_min_version_saves_promoted_features_as_extensions() {
+    let mut file = triangle("Tri", json!({ "byteLength": 36, "uri": "tri.bin" }));
+    file["materials"] = json!([{ "emissiveStrength": 3.0 }]);
+    file["meshes"][0]["primitives"][0]["material"] = json!(0);
+    let files = HashMap::from([("tri.bin", triangle_bin())]);
+    let written = written(&open(file.to_string().as_bytes(), &files).unwrap());
+    assert_eq!(written["asset"]["version"], "2.1");
+    assert!(written["materials"][0].get("emissiveStrength").is_none());
+    assert_eq!(
+        written["materials"][0]["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"],
+        3.0
+    );
+}
+
+#[test]
+fn gltf_2_0_files_save_as_2_0() {
+    let mut file = triangle("Tri", json!({ "byteLength": 36, "uri": "tri.bin" }));
+    file["asset"]["version"] = json!("2.0");
+    file["asset"]["minVersion"] = json!("2.0");
+    let files = HashMap::from([("tri.bin", triangle_bin())]);
+    let written = written(&open(file.to_string().as_bytes(), &files).unwrap());
+    assert_eq!(written["asset"]["version"], "2.0");
+    assert_eq!(written["asset"]["minVersion"], "2.0");
+    assert!(written.get("shapes").is_none() && written.get("uniqueIds").is_none());
+}
+
+#[test]
+fn versions_follow_major_minor_syntax() {
+    let files = HashMap::from([("tri.bin", triangle_bin())]);
+    let with = |version: &str, min: Option<&str>| {
+        let mut file = triangle("Tri", json!({ "byteLength": 36, "uri": "tri.bin" }));
+        file["asset"]["version"] = json!(version);
+        if let Some(min) = min {
+            file["asset"]["minVersion"] = json!(min);
+        }
+        open(file.to_string().as_bytes(), &files)
+    };
+    // A later minor version loads (forward compatibility); a later major or minimum doesn't.
+    assert!(with("2.7", None).is_ok());
+    assert!(with("3.0", None).is_err());
+    assert!(with("2.1", Some("2.01")).is_err());
+    assert!(with("2.1", Some("1.0")).is_err());
+}
+
+#[test]
+fn core_shapes_carry_bounding_volumes_and_colliders() {
+    let mut file = triangle("Tri", json!({ "byteLength": 36, "uri": "tri.bin" }));
+    file["shapes"] = json!([
+        { "type": "sphere", "sphere": { "radius": 2.0 } },
+        { "type": "convexMesh", "convexMesh": { "mesh": 0 } },
+        { "type": "mesh", "mesh": { "mesh": 0 } }
+    ]);
+    file["nodes"][0]["boundingVolume"] = json!({ "shape": 0, "translation": [0.0, 1.0, 0.0] });
+    file["nodes"].as_array_mut().unwrap().extend([
+        json!({ "name": "Body", "extensions": { "KHR_physics_rigid_bodies": {
+            "collider": { "geometry": { "shape": 1 } } } } }),
+        json!({ "name": "Culled", "boundingVolume": { "shape": 2, "scale": [2.0, 2.0, 2.0] } }),
+    ]);
+    file["scenes"][0]["nodes"] = json!([0, 1, 2]);
+    file["extensionsUsed"] = json!(["KHR_physics_rigid_bodies"]);
+    let files = HashMap::from([("tri.bin", triangle_bin())]);
+    let store = open(file.to_string().as_bytes(), &files).unwrap();
+
+    let volumes: Vec<mishmesh_document::BoundingVolume> = store
+        .rows::<mishmesh_document::BoundingVolume>()
+        .map(|row| store.get_row(row).unwrap())
+        .collect();
+    assert_eq!(volumes.len(), 2);
+    assert!(
+        volumes
+            .iter()
+            .any(|v| v.shape.is_some() && v.translation == [0.0, 1.0, 0.0])
+    );
+    assert!(
+        volumes
+            .iter()
+            .any(|v| v.mesh.is_some() && !v.convex && v.scale == [2.0; 3])
+    );
+    let collider = store
+        .get_row(store.rows::<mishmesh_document::Collider>().next().unwrap())
+        .unwrap();
+    assert!(collider.mesh.is_some() && collider.convex_hull && collider.shape.is_none());
+
+    let written = written(&store);
+    assert_eq!(written["asset"]["version"], "2.1");
+    assert!(!used(&written, "KHR_implicit_shapes"));
+    assert_eq!(written["shapes"][0]["sphere"]["radius"], 2.0);
+    assert_eq!(written["nodes"][0]["boundingVolume"]["shape"], 0);
+    assert_eq!(
+        written["nodes"][0]["boundingVolume"]["translation"],
+        json!([0.0, 1.0, 0.0])
+    );
+    let shape_of = |index: &Value| written["shapes"][index.as_u64().unwrap() as usize].clone();
+    let collider = &written["nodes"][1]["extensions"]["KHR_physics_rigid_bodies"]["collider"];
+    assert_eq!(
+        shape_of(&collider["geometry"]["shape"]),
+        json!({ "type": "convexMesh", "convexMesh": { "mesh": 0 } })
+    );
+    assert_eq!(
+        shape_of(&written["nodes"][2]["boundingVolume"]["shape"]),
+        json!({ "type": "mesh", "mesh": { "mesh": 0 } })
+    );
+    // Saving again writes the same.
+    let reopened = open(&export_glb(&store), &no_files()).unwrap();
+    assert_eq!(
+        crate::gltf21::written(&reopened)["shapes"],
+        written["shapes"]
+    );
+}
+
+#[test]
+fn shapes_of_a_2_0_file_stay_in_khr_implicit_shapes() {
+    let mut file = triangle("Tri", json!({ "byteLength": 36, "uri": "tri.bin" }));
+    file["asset"]["version"] = json!("2.0");
+    file["extensionsUsed"] = json!(["KHR_implicit_shapes", "KHR_physics_rigid_bodies"]);
+    file["extensions"] = json!({ "KHR_implicit_shapes": { "shapes": [
+        { "type": "box", "box": { "size": [1.0, 1.0, 1.0] } } ] } });
+    file["nodes"][0]["extensions"] = json!({ "KHR_physics_rigid_bodies": {
+        "collider": { "geometry": { "shape": 0 } } } });
+    let files = HashMap::from([("tri.bin", triangle_bin())]);
+    let written = written(&open(file.to_string().as_bytes(), &files).unwrap());
+    assert_eq!(written["asset"]["version"], "2.0");
+    assert!(written.get("shapes").is_none());
+    assert!(used(&written, "KHR_implicit_shapes"));
+    assert_eq!(
+        written["extensions"]["KHR_implicit_shapes"]["shapes"][0]["type"],
+        "box"
+    );
+}
+
+#[test]
+fn unique_ids_and_the_thumbnail_survive_saving() {
+    let png = {
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([200, 0, 0, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    };
+    let mut file = triangle("Tri", json!({ "byteLength": 36, "uri": "tri.bin" }));
+    file["asset"]["thumbnail"] = json!(0);
+    file["images"] = json!([{ "uri": format!("data:image/png;base64,{}", base64_encode(&png)) }]);
+    file["uniqueIds"] = json!({
+        "tri-node": { "pointer": "/nodes/0" },
+        "tri-offset": { "pointer": "/nodes/0/translation", "extras": { "note": "kept" } },
+        "tri-mesh": { "pointer": "/meshes/0" },
+        "nowhere": { "pointer": "/nodes/7" }
+    });
+    let files = HashMap::from([("tri.bin", triangle_bin())]);
+    let store = open(file.to_string().as_bytes(), &files).unwrap();
+    assert_eq!(store.rows::<mishmesh_document::UniqueId>().count(), 3);
+    assert_eq!(store.rows::<mishmesh_document::AssetThumbnail>().count(), 1);
+
+    let written = written(&store);
+    assert_eq!(written["asset"]["thumbnail"], 0);
+    assert_eq!(written["uniqueIds"]["tri-node"]["pointer"], "/nodes/0");
+    assert_eq!(
+        written["uniqueIds"]["tri-offset"]["pointer"],
+        "/nodes/0/translation"
+    );
+    assert_eq!(written["uniqueIds"]["tri-offset"]["extras"]["note"], "kept");
+    assert_eq!(written["uniqueIds"]["tri-mesh"]["pointer"], "/meshes/0");
+    assert!(written["uniqueIds"].get("nowhere").is_none());
+
+    // An object's IDs go with it; the thumbnail keeps its image from being unused.
+    let mut store = store;
+    let mut tx = store.begin("Remove Unused");
+    mishmesh_gltf::remove_unused(&mut tx).unwrap();
+    tx.commit();
+    assert_eq!(store.rows::<mishmesh_document::Image>().count(), 1);
+}
+
+#[test]
+fn visible_animates_as_the_node_visibility_flag() {
+    // Times 0 and 1 (floats), then visibility 1 and 0 (bytes).
+    let mut bin = triangle_bin();
+    bin.extend([0.0f32, 1.0].iter().flat_map(|v| v.to_le_bytes()));
+    bin.extend([1u8, 0, 0, 0]);
+    let mut file = triangle("Tri", json!({ "byteLength": bin.len(), "uri": "tri.bin" }));
+    file["bufferViews"] = json!([
+        { "buffer": 0, "byteLength": 36 },
+        { "buffer": 0, "byteOffset": 36, "byteLength": 8 },
+        { "buffer": 0, "byteOffset": 44, "byteLength": 2 }
+    ]);
+    file["accessors"].as_array_mut().unwrap().extend([
+        json!({ "bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR",
+                "min": [0.0], "max": [1.0] }),
+        json!({ "bufferView": 2, "componentType": 5121, "count": 2, "type": "SCALAR" }),
+    ]);
+    file["animations"] = json!([{
+        "channels": [{ "sampler": 0, "target": { "node": 0, "path": "visible" } }],
+        "samplers": [{ "input": 1, "output": 2, "interpolation": "STEP" }]
+    }]);
+    let files = HashMap::from([("tri.bin", bin)]);
+    let store = open(file.to_string().as_bytes(), &files).unwrap();
+    let pointer = store
+        .get_row(
+            store
+                .rows::<mishmesh_document::ChannelPointer>()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(pointer.path, "extensions/KHR_node_visibility/visible");
+    assert_eq!(pointer.node, Some(node_named(&store, "Tri")[0]));
+
+    // Without minimum version 2.1, as KHR_animation_pointer; with it, as `visible` again.
+    let target = &written(&store)["animations"][0]["channels"][0]["target"];
+    assert_eq!(
+        target["extensions"]["KHR_animation_pointer"]["pointer"],
+        "/nodes/0/extensions/KHR_node_visibility/visible"
+    );
+    file["asset"]["minVersion"] = json!("2.1");
+    let store = open(file.to_string().as_bytes(), &files).unwrap();
+    let target = &written(&store)["animations"][0]["channels"][0]["target"];
+    assert_eq!(*target, json!({ "node": 0, "path": "visible" }));
+}
+
+#[test]
+fn a_webp_image_can_be_a_texture_source() {
+    let mut file = triangle("Tri", json!({ "byteLength": 36, "uri": "tri.bin" }));
+    file["images"] = json!([{ "uri": "data:image/webp;base64,UklGRgAAAABXRUJQ" }]);
+    file["textures"] = json!([{ "source": 0 }]);
+    file["materials"] = json!([{ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }]);
+    file["meshes"][0]["primitives"][0]["material"] = json!(0);
+    let files = HashMap::from([("tri.bin", triangle_bin())]);
+    let store = open(file.to_string().as_bytes(), &files).unwrap();
+    let texture = store
+        .get_row(store.rows::<mishmesh_document::Texture>().next().unwrap())
+        .unwrap();
+    assert!(texture.source.is_none());
+    assert_eq!(store.rows::<mishmesh_document::TextureWebp>().count(), 1);
+
+    // As EXT_texture_webp, unless the minimum version lets the source be WebP.
+    let written_now = written(&store);
+    assert!(written_now["textures"][0].get("source").is_none());
+    assert_eq!(
+        written_now["textures"][0]["extensions"]["EXT_texture_webp"]["source"],
+        0
+    );
+    file["asset"]["minVersion"] = json!("2.1");
+    let written = written(&open(file.to_string().as_bytes(), &files).unwrap());
+    assert_eq!(written["textures"][0], json!({ "source": 0 }));
+    assert!(!used(&written, "EXT_texture_webp"));
+}
+
+#[test]
+fn gltf_2_1_component_types_load_exactly_and_save_as_2_1() {
+    let big = [i64::MIN, -1, (1 << 60) + 1];
+    let huge = [u64::MAX, 0, (1 << 53) + 1];
+    let wide = [0.1f64, -1e300, 3.0];
+    let half = [0x3800u16, 0xc000, 0x6400]; // 0.5, -2, 1024
+    let int = [i32::MIN, 7, i32::MAX];
+    let mut bin = triangle_bin();
+    bin.resize(40, 0);
+    bin.extend(big.iter().flat_map(|v| v.to_le_bytes()));
+    bin.extend(huge.iter().flat_map(|v| v.to_le_bytes()));
+    bin.extend(wide.iter().flat_map(|v| v.to_le_bytes()));
+    bin.extend(half.iter().flat_map(|v| v.to_le_bytes()));
+    bin.resize(120, 0);
+    bin.extend(int.iter().flat_map(|v| v.to_le_bytes()));
+    let mut file = triangle("Tri", json!({ "byteLength": bin.len(), "uri": "tri.bin" }));
+    // A 2.0 file using them still saves as 2.1, the first version that has them.
+    file["asset"]["version"] = json!("2.0");
+    let views = [(40, 24), (64, 24), (88, 24), (112, 6), (120, 12)];
+    for (offset, length) in views {
+        file["bufferViews"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "buffer": 0, "byteOffset": offset, "byteLength": length }));
+    }
+    for (view, component) in [(1, 5134), (2, 5135), (3, 5130), (4, 5131), (5, 5124)] {
+        file["accessors"].as_array_mut().unwrap().push(
+            json!({ "bufferView": view, "componentType": component, "count": 3, "type": "SCALAR" }),
+        );
+    }
+    file["meshes"][0]["primitives"][0]["attributes"] = json!({
+        "POSITION": 0, "_BIG": 1, "_HUGE": 2, "_WIDE": 3, "_HALF": 4, "_INT": 5
+    });
+    let files = HashMap::from([("tri.bin", bin)]);
+    let store = open(file.to_string().as_bytes(), &files).unwrap();
+
+    use mishmesh_mesh::primitive::{ComponentType, Values};
+    let check = |store: &Store| {
+        let primitive = store
+            .get_row(store.rows::<Primitive>().next().unwrap())
+            .unwrap();
+        let attribute = |name: &str| {
+            primitive
+                .attributes
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, data)| data.clone())
+                .unwrap()
+        };
+        assert_eq!(attribute("_BIG").values, Values::I64(big.to_vec()));
+        assert_eq!(attribute("_HUGE").values, Values::U64(huge.to_vec()));
+        assert_eq!(attribute("_WIDE").values, Values::F64(wide.to_vec()));
+        assert_eq!(
+            attribute("_HALF").values,
+            Values::F32(vec![0.5, -2.0, 1024.0])
+        );
+        assert_eq!(attribute("_HALF").encoding.component, ComponentType::F16);
+        assert_eq!(attribute("_INT").values, Values::I32(int.to_vec()));
+    };
+    check(&store);
+    let written = written(&store);
+    assert_eq!(written["asset"]["version"], "2.1");
+    check(&open(&export_glb(&store), &no_files()).unwrap());
 }
 
 #[test]

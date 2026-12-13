@@ -98,7 +98,12 @@ pub fn extensions_in_use(read: &impl Read) -> Vec<ExtensionUse> {
         pointer_channels(read).next().is_some(),
         false,
     );
-    add(crate::physics::SHAPES, any_row::<doc::Shape>(read), false);
+    // glTF 2.1 files have shapes in the core (ADR-0063).
+    add(
+        crate::physics::SHAPES,
+        any_row::<doc::Shape>(read) && !crate::writes_gltf_2_1(read),
+        false,
+    );
     add(
         crate::physics::RIGID_BODIES,
         [

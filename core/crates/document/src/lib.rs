@@ -17,6 +17,7 @@
 //! See `docs/architecture/02-data-model.md#document-schema-gltf-mapping`.
 
 mod extensions;
+mod gltf21;
 mod material_extensions;
 mod physics;
 mod polygons;
@@ -28,6 +29,7 @@ pub use extensions::{
     TextureTransform, TextureWebp, VariantMapping, XmpPacket, channel_pointer, instances_of,
     light_of, material_extensions, splats_of, texture_image, variant_material, visible,
 };
+pub use gltf21::{AssetThumbnail, BoundingVolume, UniqueId};
 pub use material_extensions::{
     MaterialAnisotropy, MaterialClearcoat, MaterialDiffuseTransmission, MaterialDispersion,
     MaterialIor, MaterialIridescence, MaterialSheen, MaterialSpecular, MaterialTransmission,
@@ -602,6 +604,7 @@ pub fn register(store: &mut Store) {
     store.cascade_delete(Trigger::NODE);
     store.register::<NodeJoint>();
     store.cascade_delete(NodeJoint::NODE);
+    gltf21::register(store);
 }
 
 // ---- Reflection (ADR-0014) ----

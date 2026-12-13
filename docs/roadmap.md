@@ -35,11 +35,12 @@ are in the order they'll be taken.
    images.
 2. **Morph targets' tangent deltas** (`TANGENT` in targets): drawn and written.
 3. **A second set of joints and weights** (`JOINTS_1`/`WEIGHTS_1`) in the viewport.
-4. **glTF 2.1, the rest of the draft** ([ADR-0062](adr/0062-gltf-2-1-draft.md)): 64-bit and 16-bit
-   accessor types, animating `visible`, unique IDs, shapes and bounding volumes, thumbnails,
-   promoted extensions, and the emissive rule for `minVersion` 2.1. Once 2.1 is ratified, or
-   sooner if a file needs one. Then perhaps **external assets kept as links**, written back on
-   save rather than merged.
+4. **glTF 2.1 external assets kept as links** ([ADR-0062](adr/0062-gltf-2-1-draft.md)), written
+   back on save rather than merged. With it, File → Import's option to link a glTF as an external
+   asset rather than copy it in, on by default when the open document is 2.1. External assets'
+   root extensions (`KHR_interactivity`, XMP) aren't merged today.
+   **Upgrading the open document to 2.1**, so it saves as 2.1, in core forms with `minVersion`
+   2.1; export already follows the document's version ([ADR-0063](adr/0063-gltf-2-1-in-full.md)).
 5. **`KHR_audio_emitter`** and its sources (a Khronos draft): keep and edit as data, list in the
    asset browser, once it's ratified.
 6. **`EXT_texture_avif`**: decoding needs dav1d (C); revisit when a pure-Rust AV1 decoder is

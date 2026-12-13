@@ -5,7 +5,7 @@ use std::path::Path;
 
 use mishmesh_document::{AnimationSampler, Image, Primitive, Skin};
 use mishmesh_gltf::ExportOptions;
-use mishmesh_mesh::primitive::{AttributeData, SharedData, Values};
+use mishmesh_mesh::primitive::{AttributeData, SharedData};
 use mishmesh_store::{Handle, Read};
 use serde_json::Value;
 
@@ -140,11 +140,7 @@ pub fn accessor_file(data: &AttributeData, format: &str) -> Result<Vec<u8>, Stri
         "csv" => {
             let width = data.encoding.kind.components().max(1);
             let mut out = String::new();
-            let values: Vec<String> = match &data.values {
-                Values::F32(v) => v.iter().map(f32::to_string).collect(),
-                Values::U32(v) => v.iter().map(u32::to_string).collect(),
-                Values::I32(v) => v.iter().map(i32::to_string).collect(),
-            };
+            let values = data.values.to_strings();
             for element in values.chunks(width) {
                 out.push_str(&element.join(","));
                 out.push('\n');

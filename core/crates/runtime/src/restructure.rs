@@ -99,8 +99,7 @@ fn explicit_target_names(read: &impl Read, mesh: Handle<Mesh>) -> Option<Vec<Str
 fn floats(data: &AttributeData) -> Vec<f32> {
     match &data.values {
         Values::F32(v) => v.clone(),
-        Values::U32(v) => v.iter().map(|&x| x as f32).collect(),
-        Values::I32(v) => v.iter().map(|&x| x as f32).collect(),
+        other => (0..other.len()).map(|i| other.get(i) as f32).collect(),
     }
 }
 
@@ -616,35 +615,7 @@ fn shape(attributes: &Attributes) -> Vec<(String, Encoding)> {
 /// Concatenates attribute data of one encoding.
 fn concat(parts: &[&SharedData]) -> SharedData {
     let encoding = parts[0].encoding;
-    let values = match &parts[0].values {
-        Values::F32(_) => Values::F32(
-            parts
-                .iter()
-                .flat_map(|d| match &d.values {
-                    Values::F32(v) => v.clone(),
-                    _ => unreachable!("one encoding"),
-                })
-                .collect(),
-        ),
-        Values::U32(_) => Values::U32(
-            parts
-                .iter()
-                .flat_map(|d| match &d.values {
-                    Values::U32(v) => v.clone(),
-                    _ => unreachable!("one encoding"),
-                })
-                .collect(),
-        ),
-        Values::I32(_) => Values::I32(
-            parts
-                .iter()
-                .flat_map(|d| match &d.values {
-                    Values::I32(v) => v.clone(),
-                    _ => unreachable!("one encoding"),
-                })
-                .collect(),
-        ),
-    };
+    let values = Values::concat(parts.iter().map(|d| &d.values)).expect("one encoding");
     Arc::new(AttributeData { encoding, values })
 }
 

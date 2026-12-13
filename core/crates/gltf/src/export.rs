@@ -203,8 +203,30 @@ impl<'r, R: Read> Exporter<'r, R> {
     }
 
     /// A node's `KHR_node_visibility`, `_selectability` and `_hoverability` flags, into its
-    /// extensions.
-    fn node_flags(&mut self, node: Handle<Node>, map: &mut json::Extensions) {
+    /// extensions. With `core_visible` (a glTF 2.1 file whose minimum version is 2.1), visibility
+    /// is returned for the node's own `visible` instead.
+    fn node_flags(
+        &mut self,
+        node: Handle<Node>,
+        map: &mut json::Extensions,
+        core_visible: bool,
+    ) -> Option<bool> {
+        use mishmesh_document::NodeVisibility;
+        let read = self.read;
+        if core_visible {
+            let visible = read
+                .has_table::<NodeVisibility>()
+                .then(|| read.rows_by(NodeVisibility::NODE, node).next())
+                .flatten()
+                .and_then(|row| read.get(NodeVisibility::VISIBLE, row).ok().copied());
+            self.flags(node, map, false);
+            return visible;
+        }
+        self.flags(node, map, true);
+        None
+    }
+
+    fn flags(&mut self, node: Handle<Node>, map: &mut json::Extensions, visibility: bool) {
         use mishmesh_document::{NodeHoverability, NodeSelectability, NodeVisibility};
         let read = self.read;
         macro_rules! flag {
@@ -222,12 +244,14 @@ impl<'r, R: Read> Exporter<'r, R> {
                 }
             };
         }
-        flag!(
-            NodeVisibility,
-            VISIBLE,
-            crate::khr::NODE_VISIBILITY,
-            "visible"
-        );
+        if visibility {
+            flag!(
+                NodeVisibility,
+                VISIBLE,
+                crate::khr::NODE_VISIBILITY,
+                "visible"
+            );
+        }
         flag!(
             NodeSelectability,
             SELECTABLE,
@@ -250,14 +274,23 @@ impl<'r, R: Read> Exporter<'r, R> {
             .next()
             .map(|a| self.row(a))
             .unwrap_or_default();
+        // glTF 2.1 (ADR-0063) when the document is a 2.1 one or holds what only 2.1 can say;
+        // 2.0 otherwise. External assets are always merged on open (ADR-0062).
+        let v21 = writes_gltf_2_1(read);
+        let target = if v21 { (2, 1) } else { (2, 0) };
+        let min_version = asset
+            .min_version
+            .clone()
+            .filter(|min| crate::import::parse_version(min).is_some_and(|min| min <= target));
+        // Promoted extensions' features in their core form where the minimum version allows it.
+        let core_form = v21 && min_version.as_deref() == Some("2.1");
         self.root.asset = json::Asset {
             copyright: asset.copyright.clone(),
             // This file is MishMesh's output; the imported generator stays on the Asset row.
             generator: Some(GENERATOR.to_owned()),
-            version: "2.0".to_owned(),
-            // What MishMesh writes is glTF 2.0: a 2.1 file's external assets were merged on
-            // open, and its 2.1-only meanings aren't kept (ADR-0062).
-            min_version: asset.min_version.clone().filter(|min| min == "2.0"),
+            version: if v21 { "2.1" } else { "2.0" }.to_owned(),
+            min_version,
+            thumbnail: None,
             extensions: json_extensions(&asset.extensions),
             extras: json_extras(&asset.extras),
         };
@@ -385,7 +418,17 @@ impl<'r, R: Read> Exporter<'r, R> {
                         .copied()
                 })
                 .flatten();
-            if let Some(webp) = index_of(&image_index, webp).filter(|_| !replaced) {
+            let mut source = index_of(&image_index, t.source).filter(|_| !replaced);
+            let webp = index_of(&image_index, webp).filter(|_| !replaced);
+            // glTF 2.1 with minimum version 2.1: a WebP image without a fallback is the source.
+            let webp = match webp {
+                Some(webp) if core_form && source.is_none() => {
+                    source = Some(webp);
+                    None
+                }
+                webp => webp,
+            };
+            if let Some(webp) = webp {
                 extensions.get_or_insert_with(Map::new).insert(
                     crate::khr::WEBP.to_owned(),
                     serde_json::json!({ "source": webp }),
@@ -397,7 +440,7 @@ impl<'r, R: Read> Exporter<'r, R> {
             }
             self.root.textures.push(json::Texture {
                 sampler: index_of(&sampler_index, t.sampler),
-                source: index_of(&image_index, t.source).filter(|_| !replaced),
+                source,
                 name: t.name,
                 extensions,
                 extras: json_extras(&t.extras),
@@ -416,7 +459,9 @@ impl<'r, R: Read> Exporter<'r, R> {
                 )
                 .next()
                 .is_some();
-            if has_strength {
+            if has_strength && core_form {
+                json.emissive_strength = Some(strength);
+            } else if has_strength {
                 json.extensions.get_or_insert_with(Map::new).insert(
                     crate::khr::EMISSIVE_STRENGTH.to_owned(),
                     serde_json::json!({ "emissiveStrength": strength }),
@@ -688,6 +733,23 @@ impl<'r, R: Read> Exporter<'r, R> {
         let (skins, skin_index) = indices::<Skin>(read);
         // KHR_implicit_shapes and KHR_physics_rigid_bodies (ADR-0029).
         let (shapes, bodies, physics_indices) = crate::physics::export_roots(read);
+        // glTF 2.1 has shapes in the core: bounding volumes' and colliders'.
+        let shapes = match shapes {
+            Some(mut shapes) if v21 => {
+                if let Some(Value::Array(list)) = shapes.get_mut("shapes").map(Value::take) {
+                    self.root.shapes = list;
+                }
+                None
+            }
+            shapes => shapes,
+        };
+        // glTF 2.1: `mesh` and `convexMesh` shapes for bounding volumes and mesh colliders, after
+        // the implicit ones, once per mesh and kind.
+        let mesh_shapes = MeshShapes {
+            base: self.root.shapes.len() as u32,
+            mesh_index: &mesh_index,
+            made: Default::default(),
+        };
         if let Some(shapes) = shapes {
             self.root
                 .extensions
@@ -727,6 +789,11 @@ impl<'r, R: Read> Exporter<'r, R> {
                 self.used.insert(crate::khr::INSTANCING);
                 serde_json::json!({ "attributes": attributes })
             });
+            let visible;
+            // glTF 2.1: the node's bounding volume, a mesh one as a `mesh` or `convexMesh` shape.
+            let bounding_volume = v21
+                .then(|| bounding_volume(read, handle, &physics_indices, &mesh_shapes))
+                .flatten();
             let extensions = {
                 let light = index_of(&light_index, mishmesh_document::light_of(read, handle));
                 let mut map = json_extensions(&n.extensions);
@@ -740,13 +807,14 @@ impl<'r, R: Read> Exporter<'r, R> {
                     map.get_or_insert_with(Map::new)
                         .insert(crate::khr::INSTANCING.to_owned(), instances);
                 }
-                self.node_flags(handle, &mut map);
+                visible = self.node_flags(handle, &mut map, core_form);
                 if let Some(physics) = crate::physics::export_node(
                     read,
                     handle,
                     &physics_indices,
                     &|n| node_index.get(&n).copied(),
                     &|m| mesh_index.get(&m).copied(),
+                    v21.then_some(&|m, convex| mesh_shapes.shape(m, convex)),
                 ) {
                     map.get_or_insert_with(Map::new)
                         .insert(crate::physics::RIGID_BODIES.to_owned(), physics);
@@ -764,13 +832,16 @@ impl<'r, R: Read> Exporter<'r, R> {
                 scale: (!as_matrix && n.scale != [1.0; 3]).then_some(n.scale),
                 translation: (!as_matrix && n.translation != [0.0; 3]).then_some(n.translation),
                 weights: n.weights.as_deref().cloned(),
-                visible: None,
+                visible,
+                bounding_volume,
                 external_asset: None,
                 name: n.name,
                 extensions,
                 extras: json_extras(&n.extras),
             });
         }
+        let (_, made) = mesh_shapes.made.into_inner();
+        self.root.shapes.extend(made);
         for &handle in &skins {
             let skin = self.row(handle);
             let joints = read
@@ -810,6 +881,29 @@ impl<'r, R: Read> Exporter<'r, R> {
         self.root.scene = index_of(&scene_index, asset.default_scene);
 
         let (_, animation_index) = indices::<Animation>(read);
+        if v21 {
+            self.root.asset.thumbnail = read
+                .has_table::<mishmesh_document::AssetThumbnail>()
+                .then(|| read.rows::<mishmesh_document::AssetThumbnail>().next())
+                .flatten()
+                .and_then(|row| self.row(row).image)
+                .and_then(|image| image_index.get(&image).copied());
+            let indices = UniqueIdIndices {
+                nodes: &node_index,
+                meshes: &mesh_index,
+                materials: &material_index,
+                textures: &texture_index,
+                images: &image_index,
+                samplers: &sampler_index,
+                cameras: &camera_index,
+                scenes: &scene_index,
+                skins: &skin_index,
+                animations: &animation_index,
+                lights: &light_index,
+                shapes: &physics_indices,
+            };
+            self.root.unique_ids = unique_ids(read, &indices);
+        }
         fn by_row<T>(map: &HashMap<Handle<T>, u32>) -> HashMap<RowRef, u32> {
             map.iter().map(|(h, &i)| (h.row(), i)).collect()
         }
@@ -896,8 +990,18 @@ impl<'r, R: Read> Exporter<'r, R> {
                     continue;
                 };
                 let mut target_extensions = json_extensions(&c.target_extensions);
+                // glTF 2.1 with minimum version 2.1: nodes' visibility animates as their core
+                // `visible`, which is where nodes keep it then.
+                let mut core_visible = None;
                 // KHR_animation_pointer: the pointer, with its owner's index in this file.
-                if let Some(pointer) = mishmesh_document::channel_pointer(read, channel) {
+                let pointer = mishmesh_document::channel_pointer(read, channel);
+                if let Some(pointer) = &pointer
+                    && core_form
+                    && pointer.path == "extensions/KHR_node_visibility/visible"
+                {
+                    core_visible = index_of(&node_index, pointer.node);
+                }
+                if let Some(pointer) = pointer.filter(|_| core_visible.is_none()) {
                     let index = |owner, row| {
                         use crate::pointer::Owner;
                         let table = match owner {
@@ -931,8 +1035,9 @@ impl<'r, R: Read> Exporter<'r, R> {
                 channels.push(json::Channel {
                     sampler,
                     target: json::ChannelTarget {
-                        node: index_of(&node_index, c.target_node),
+                        node: core_visible.or(index_of(&node_index, c.target_node)),
                         path: match c.target_path {
+                            _ if core_visible.is_some() => "visible".to_owned(),
                             TargetPath::Translation => "translation".to_owned(),
                             TargetPath::Rotation => "rotation".to_owned(),
                             TargetPath::Scale => "scale".to_owned(),
@@ -1344,6 +1449,8 @@ impl<'r, R: Read> Exporter<'r, R> {
                     Values::F32(v) => Values::F32(vec![0.0; v.len()]),
                     Values::U32(v) => Values::U32(vec![0; v.len()]),
                     Values::I32(v) => Values::I32(vec![0; v.len()]),
+                    // glTF 2.1's 64-bit values are written dense.
+                    Values::F64(_) | Values::I64(_) | Values::U64(_) => return None,
                 },
             };
             for &e in &changed {
@@ -1510,6 +1617,7 @@ fn material(
         alpha_cutoff: (m.alpha_mode == AlphaMode::Mask && m.alpha_cutoff != 0.5)
             .then_some(m.alpha_cutoff),
         double_sided: m.double_sided,
+        emissive_strength: None,
         extensions: json_extensions(&m.extensions),
         extras: json_extras(&m.extras),
     }
@@ -1582,6 +1690,180 @@ fn sniff_mime(bytes: &[u8]) -> &'static str {
     } else {
         "application/octet-stream"
     }
+}
+
+/// Whether export writes glTF 2.1 (ADR-0063): the document is a 2.1 one (opened from one, or
+/// upgraded), or holds what only 2.1 can say: a thumbnail, bounding volumes, unique IDs, or
+/// values of 2.1's component types.
+pub fn writes_gltf_2_1(read: &impl Read) -> bool {
+    use mishmesh_document::{AssetThumbnail, BoundingVolume, MeshInstances, UniqueId};
+    let version = read
+        .rows::<Asset>()
+        .next()
+        .and_then(|asset| read.get(Asset::VERSION, asset).ok().cloned());
+    if version
+        .as_deref()
+        .and_then(crate::import::parse_version)
+        .is_some_and(|version| version >= (2, 1))
+    {
+        return true;
+    }
+    fn any<T: Table>(read: &impl Read) -> bool {
+        read.has_table::<T>() && read.rows::<T>().next().is_some()
+    }
+    if any::<AssetThumbnail>(read) || any::<BoundingVolume>(read) || any::<UniqueId>(read) {
+        return true;
+    }
+    let wide = |data: &AttributeData| !data.encoding.component.in_gltf_2_0();
+    let primitives = read.rows::<Primitive>().any(|p| {
+        read.get_row(p).is_ok_and(|p| {
+            p.attributes
+                .iter()
+                .chain(p.targets.iter().flatten())
+                .any(|(_, data)| wide(data))
+        })
+    });
+    let instances = read.has_table::<MeshInstances>()
+        && read.rows::<MeshInstances>().any(|row| {
+            read.get_row(row)
+                .is_ok_and(|row| row.attributes.iter().any(|(_, data)| wide(data)))
+        });
+    primitives || instances
+}
+
+/// Made shapes' indices by mesh and kind, and the shapes in order.
+type MadeShapes = (HashMap<(Handle<Mesh>, bool), u32>, Vec<Value>);
+
+/// glTF 2.1 `mesh` and `convexMesh` shapes made on the way, numbered from `base`.
+struct MeshShapes<'a> {
+    base: u32,
+    mesh_index: &'a HashMap<Handle<Mesh>, u32>,
+    made: std::cell::RefCell<MadeShapes>,
+}
+
+impl MeshShapes<'_> {
+    /// The index of the shape of `mesh` (convex or not), made on first use.
+    fn shape(&self, mesh: Handle<Mesh>, convex: bool) -> Option<u32> {
+        let index = *self.mesh_index.get(&mesh)?;
+        let mut made = self.made.borrow_mut();
+        let (indices, shapes) = &mut *made;
+        Some(*indices.entry((mesh, convex)).or_insert_with(|| {
+            let kind = if convex { "convexMesh" } else { "mesh" };
+            shapes.push(serde_json::json!({ "type": kind, kind: { "mesh": index } }));
+            self.base + shapes.len() as u32 - 1
+        }))
+    }
+}
+
+/// A node's glTF 2.1 bounding volume, if it has one.
+fn bounding_volume(
+    read: &impl Read,
+    node: Handle<Node>,
+    indices: &crate::physics::Indices,
+    mesh_shapes: &MeshShapes<'_>,
+) -> Option<Value> {
+    use mishmesh_document::BoundingVolume;
+    if !read.has_table::<BoundingVolume>() {
+        return None;
+    }
+    let volume = read
+        .get_row(read.rows_by(BoundingVolume::NODE, node).next()?)
+        .ok()?;
+    let shape = match (volume.shape, volume.mesh) {
+        (Some(shape), _) => indices.shape(shape)? as u32,
+        (None, Some(mesh)) => mesh_shapes.shape(mesh, volume.convex)?,
+        (None, None) => return None,
+    };
+    let mut object = Map::new();
+    object.insert("shape".into(), shape.into());
+    if volume.translation != [0.0; 3] {
+        object.insert("translation".into(), serde_json::json!(volume.translation));
+    }
+    if volume.rotation != [0.0, 0.0, 0.0, 1.0] {
+        object.insert("rotation".into(), serde_json::json!(volume.rotation));
+    }
+    if volume.scale != [1.0; 3] {
+        object.insert("scale".into(), serde_json::json!(volume.scale));
+    }
+    if let Some(extras) = &volume.extras {
+        object.insert("extras".into(), (**extras).clone());
+    }
+    if let Some(extensions) = &volume.extensions {
+        object.insert("extensions".into(), Value::Object((**extensions).clone()));
+    }
+    Some(Value::Object(object))
+}
+
+/// The objects' indices in the written file, for unique IDs' pointers.
+struct UniqueIdIndices<'a> {
+    nodes: &'a HashMap<Handle<Node>, u32>,
+    meshes: &'a HashMap<Handle<Mesh>, u32>,
+    materials: &'a HashMap<Handle<Material>, u32>,
+    textures: &'a HashMap<Handle<Texture>, u32>,
+    images: &'a HashMap<Handle<Image>, u32>,
+    samplers: &'a HashMap<Handle<Sampler>, u32>,
+    cameras: &'a HashMap<Handle<Camera>, u32>,
+    scenes: &'a HashMap<Handle<Scene>, u32>,
+    skins: &'a HashMap<Handle<Skin>, u32>,
+    animations: &'a HashMap<Handle<Animation>, u32>,
+    lights: &'a HashMap<Handle<Light>, u32>,
+    shapes: &'a crate::physics::Indices,
+}
+
+/// glTF 2.1's `uniqueIds`, their pointers to the objects' indices in this file. IDs whose object
+/// isn't written (left out of a partial export) are left out too.
+fn unique_ids(read: &impl Read, indices: &UniqueIdIndices<'_>) -> Option<Map<String, Value>> {
+    use mishmesh_document::UniqueId;
+    if !read.has_table::<UniqueId>() {
+        return None;
+    }
+    let mut ids = Map::new();
+    for row in read.rows::<UniqueId>() {
+        let Ok(u) = read.get_row(row) else { continue };
+        fn at<T>(map: &HashMap<Handle<T>, u32>, h: Option<Handle<T>>) -> Option<u32> {
+            map.get(&h?).copied()
+        }
+        let object = [
+            ("nodes", at(indices.nodes, u.node)),
+            ("meshes", at(indices.meshes, u.mesh)),
+            ("materials", at(indices.materials, u.material)),
+            ("textures", at(indices.textures, u.texture)),
+            ("images", at(indices.images, u.image)),
+            ("samplers", at(indices.samplers, u.sampler)),
+            ("cameras", at(indices.cameras, u.camera)),
+            ("scenes", at(indices.scenes, u.scene)),
+            ("skins", at(indices.skins, u.skin)),
+            ("animations", at(indices.animations, u.animation)),
+            (
+                "shapes",
+                u.shape
+                    .and_then(|s| indices.shapes.shape(s))
+                    .map(|i| i as u32),
+            ),
+            (
+                "extensions/KHR_lights_punctual/lights",
+                at(indices.lights, u.light),
+            ),
+        ]
+        .into_iter()
+        .find_map(|(list, index)| Some((list, index?)));
+        let Some((list, index)) = object else {
+            continue;
+        };
+        let mut value = Map::new();
+        value.insert(
+            "pointer".into(),
+            format!("/{list}/{index}{}", u.path).into(),
+        );
+        if let Some(extras) = &u.extras {
+            value.insert("extras".into(), (**extras).clone());
+        }
+        if let Some(extensions) = &u.extensions {
+            value.insert("extensions".into(), Value::Object((**extensions).clone()));
+        }
+        ids.insert(u.id, Value::Object(value));
+    }
+    (!ids.is_empty()).then_some(ids)
 }
 
 fn json_extras(value: &Extras) -> json::Extras {

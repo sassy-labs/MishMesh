@@ -13,11 +13,13 @@ not an export target. Every feature is judged by whether it helps make assets fo
 
 - **glTF 2.0** in full: `.gltf` and `.glb` open and save. The Khronos sample models round-trip and
   pass the Khronos validator in the conformance run.
-- **glTF 2.1, early support** for the Khronos draft
-  ([ADR-0062](docs/adr/0062-gltf-2-1-draft.md)): GLBv3
-  containers, buffers in named chunks, `files` and aliases, external assets (merged into the
-  document on open), the core `visible` property, and textures on any UV set. `minVersion` 2.1
-  opens, and File → Export… can write GLBv3. The draft isn't ratified, so this follows it as it changes.
+- **glTF 2.1**, the Khronos draft in full ([ADR-0062](docs/adr/0062-gltf-2-1-draft.md),
+  [ADR-0063](docs/adr/0063-gltf-2-1-in-full.md)): GLBv3 containers, buffers in named chunks,
+  `files` and aliases, external assets (merged into the document on open), core shapes, bounding
+  volumes, unique IDs, thumbnails, the new 16-, 32- and 64-bit accessor types, the promoted
+  extensions (`visible`, animated too, `emissiveStrength`, WebP sources), and textures on any UV
+  set. A 2.1 document saves as 2.1, and File → Export… can write GLBv3. The draft isn't ratified,
+  so this follows it as it changes.
 
 ### Extensions
 

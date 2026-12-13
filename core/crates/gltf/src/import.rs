@@ -72,7 +72,6 @@ pub fn import(
         "",
     )?;
     crate::khr::import_xmp(&mut tx);
-    crate::pointer::import(&mut tx);
     crate::tables::insert(&mut tx, &saved);
     tx.commit();
     Ok(imported)
@@ -85,13 +84,16 @@ fn parse(bytes: &[u8]) -> Result<(json::Root, Option<container::Glb<'_>>), Impor
         .transpose()?;
     let root: json::Root = serde_json::from_slice(glb.as_ref().map_or(bytes, |glb| glb.json))?;
 
+    // glTF 2.1's version syntax is "major.minor"; 2.0 files written before it was strict, such
+    // as "2.0.1", still open by their major version.
     let version = &root.asset.version;
-    if !version.starts_with("2.") {
+    let major = parse_version(version).map(|(major, _)| major);
+    if major != Some(2) && !(major.is_none() && version.starts_with("2.")) {
         return Err(ImportError::UnsupportedVersion(version.clone()));
     }
-    // A minimum version is a version MishMesh must implement: 2.1 is the draft (ADR-0062).
+    // A minimum version is a version MishMesh must implement: up to 2.1, the draft (ADR-0062).
     if let Some(min) = &root.asset.min_version {
-        if !matches!(min.as_str(), "2.0" | "2.1") {
+        if !parse_version(min).is_some_and(|min| min >= (2, 0) && min <= SUPPORTED_VERSION) {
             return Err(ImportError::UnsupportedVersion(min.clone()));
         }
     }
@@ -109,6 +111,38 @@ fn parse(bytes: &[u8]) -> Result<(json::Root, Option<container::Glb<'_>>), Impor
         return Err(ImportError::UnsupportedExtensions(unsupported));
     }
     Ok((root, glb))
+}
+
+/// Whether image `index` is a WebP image, by its media type or file name.
+fn is_webp(root: &json::Root, index: u32) -> bool {
+    root.images.get(index as usize).is_some_and(|image| {
+        image.mime_type.as_deref() == Some("image/webp")
+            || image
+                .uri
+                .as_deref()
+                .is_some_and(|uri| !uri.starts_with("data:") && uri.ends_with(".webp"))
+            || image
+                .uri
+                .as_deref()
+                .is_some_and(|uri| uri.starts_with("data:image/webp"))
+    })
+}
+
+/// The newest glTF version MishMesh implements.
+pub(crate) const SUPPORTED_VERSION: (u32, u32) = (2, 1);
+
+/// A version string as glTF 2.1 defines it: two decimal numbers up to 999999999, without
+/// leading zeros, joined by a dot. Compared as pairs.
+pub(crate) fn parse_version(version: &str) -> Option<(u32, u32)> {
+    let component = |text: &str| {
+        let valid = !text.is_empty()
+            && text.len() <= 9
+            && text.bytes().all(|b| b.is_ascii_digit())
+            && (text == "0" || !text.starts_with('0'));
+        valid.then(|| text.parse().ok()).flatten()
+    };
+    let (major, minor) = version.split_once('.')?;
+    Some((component(major)?, component(minor)?))
 }
 
 /// A glTF file's JSON with its buffers and images loaded.
@@ -239,6 +273,7 @@ fn attach_external_assets(
         let content = Importer::new(&child, &child_buffers, &octahedral)
             .content(tx, images)
             .map_err(context)?;
+        content.import_pointers(tx);
         let orders = order_keys().skip(node.children.len());
         for (&root_node, order) in scene.nodes.iter().zip(orders) {
             let root_node = lookup(&content.nodes, Some(root_node), "node")
@@ -263,6 +298,84 @@ fn attach_external_assets(
         chain.pop();
     }
     Ok(())
+}
+
+/// glTF 2.1: the file-unique IDs whose pointers name an object MishMesh keeps as a row (or a
+/// value inside one). Pointers into what import doesn't keep (accessors, buffers, files, external
+/// assets) or that name nothing are left out.
+fn import_unique_ids(
+    tx: &mut Transaction<'_>,
+    root: &json::Root,
+    content: &Content,
+    scenes: &[Handle<Scene>],
+) {
+    let Some(ids) = &root.unique_ids else {
+        return;
+    };
+    for (id, value) in ids {
+        let Some(pointer) = value.get("pointer").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((kind, index, path)) = split_pointer(pointer) else {
+            continue;
+        };
+        let mut row = mishmesh_document::UniqueId {
+            id: id.clone(),
+            path: path.to_owned(),
+            extras: value.get("extras").cloned().map(Arc::new),
+            extensions: value
+                .get("extensions")
+                .and_then(Value::as_object)
+                .cloned()
+                .map(Arc::new),
+            ..Default::default()
+        };
+        fn at<T>(list: &[Handle<T>], index: usize) -> Option<Handle<T>> {
+            list.get(index).copied()
+        }
+        let found = match kind {
+            "nodes" => at(&content.nodes, index).map(|h| row.node = Some(h)),
+            "meshes" => at(&content.meshes, index).map(|h| row.mesh = Some(h)),
+            "materials" => at(&content.materials, index).map(|h| row.material = Some(h)),
+            "textures" => at(&content.textures, index).map(|h| row.texture = Some(h)),
+            "images" => at(&content.images, index).map(|h| row.image = Some(h)),
+            "samplers" => at(&content.samplers, index).map(|h| row.sampler = Some(h)),
+            "cameras" => at(&content.cameras, index).map(|h| row.camera = Some(h)),
+            "scenes" => at(scenes, index).map(|h| row.scene = Some(h)),
+            "skins" => at(&content.skins, index).map(|h| row.skin = Some(h)),
+            "animations" => at(&content.animations, index).map(|h| row.animation = Some(h)),
+            "shapes" => content
+                .shapes
+                .get(index)
+                .copied()
+                .flatten()
+                .map(|h| row.shape = Some(h)),
+            "lights" => at(&content.lights, index).map(|h| row.light = Some(h)),
+            _ => None,
+        };
+        if found.is_some() {
+            tx.insert_row(row);
+        }
+    }
+}
+
+/// A JSON pointer to a top-level object (or `KHR_lights_punctual`'s lights, as `"lights"`): its
+/// list, index, and the rest of the pointer below it (`""` or starting with `/`).
+pub(crate) fn split_pointer(pointer: &str) -> Option<(&str, usize, &str)> {
+    let rest = pointer.strip_prefix('/')?;
+    let (kind, rest) = match rest.strip_prefix("extensions/KHR_lights_punctual/lights/") {
+        Some(rest) => ("lights", rest),
+        None => rest.split_once('/')?,
+    };
+    let (index, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    // Indices are plain decimals, without leading zeros.
+    if index.is_empty() || (index.len() > 1 && index.starts_with('0')) {
+        return None;
+    }
+    Some((kind, index.parse().ok()?, path))
 }
 
 /// The bytes of an entry of the `files` array: external, a data URI or a buffer view.
@@ -458,6 +571,33 @@ struct Content {
     nodes: Vec<Handle<Node>>,
     meshes: Vec<Handle<Mesh>>,
     materials: Vec<Handle<Material>>,
+    textures: Vec<Handle<Texture>>,
+    images: Vec<Handle<Image>>,
+    samplers: Vec<Handle<Sampler>>,
+    cameras: Vec<Handle<Camera>>,
+    lights: Vec<Handle<Light>>,
+    skins: Vec<Handle<Skin>>,
+    animations: Vec<Handle<Animation>>,
+    channels: Vec<Handle<AnimationChannel>>,
+    /// The root shapes' implicit shapes, by index (`None` for mesh shapes).
+    shapes: Vec<Option<Handle<mishmesh_document::Shape>>>,
+}
+
+impl Content {
+    /// Resolves this file's `KHR_animation_pointer` channels against its own objects.
+    fn import_pointers(&self, tx: &mut Transaction<'_>) {
+        crate::pointer::import(
+            tx,
+            &crate::pointer::Targets {
+                channels: &self.channels,
+                nodes: &self.nodes,
+                materials: &self.materials,
+                lights: &self.lights,
+                cameras: &self.cameras,
+                meshes: &self.meshes,
+            },
+        );
+    }
 }
 
 impl<'a> Importer<'a> {
@@ -514,11 +654,16 @@ impl<'a> Importer<'a> {
                 .filter(|fps| fps.is_finite() && *fps > 0.0)
                 .map_or(30.0, |fps| fps as f32),
         });
-        let Content {
-            nodes,
-            meshes,
-            materials,
-        } = self.content(tx, images)?;
+        let content = self.content(tx, images)?;
+        content.import_pointers(tx);
+        // glTF 2.1: the asset's thumbnail.
+        if let Some(image) = lookup(&content.images, root.asset.thumbnail, "image")? {
+            tx.insert_row(mishmesh_document::AssetThumbnail {
+                asset: Some(asset),
+                image: Some(image),
+            });
+        }
+        let nodes = &content.nodes;
 
         let mut scenes = Vec::with_capacity(root.scenes.len());
         for scene in &root.scenes {
@@ -530,7 +675,7 @@ impl<'a> Importer<'a> {
             for (&node, order) in scene.nodes.iter().zip(order_keys()) {
                 tx.insert_row(SceneRoot {
                     scene: Some(handle),
-                    node: lookup(&nodes, Some(node), "node")?,
+                    node: lookup(nodes, Some(node), "node")?,
                     order,
                 });
             }
@@ -540,12 +685,13 @@ impl<'a> Importer<'a> {
             tx.set(Asset::DEFAULT_SCENE, asset, Some(scene))
                 .expect("asset is live");
         }
+        import_unique_ids(tx, root, &content, &scenes);
         Ok(Imported {
             asset,
             scenes,
-            nodes,
-            meshes,
-            materials,
+            nodes: content.nodes,
+            meshes: content.meshes,
+            materials: content.materials,
         })
     }
 
@@ -583,9 +729,15 @@ impl<'a> Importer<'a> {
                 let mut json_extensions = t.extensions.clone();
                 let source = compression::take_basisu_source(&mut json_extensions).or(t.source);
                 // EXT_texture_webp: the WebP image, besides the fallback source if any.
-                let webp = crate::khr::take(&mut json_extensions, crate::khr::WEBP)
+                let mut webp = crate::khr::take(&mut json_extensions, crate::khr::WEBP)
                     .and_then(|v| v.get("source").and_then(Value::as_u64))
                     .map(|i| i as u32);
+                // glTF 2.1 lets `source` be a WebP image itself: kept as the extension keeps
+                // it, so a 2.0 file can say so.
+                let mut source = source;
+                if webp.is_none() && source.is_some_and(|i| is_webp(root, i)) {
+                    webp = source.take();
+                }
                 let handle = tx.insert_row(Texture {
                     name: t.name.clone(),
                     sampler: lookup(&samplers, t.sampler, "sampler")?,
@@ -609,6 +761,9 @@ impl<'a> Importer<'a> {
                 let row = material(m, &textures)?;
                 let mut json_extensions = m.extensions.clone();
                 let (strength, unlit) = crate::khr::take_material_extensions(&mut json_extensions);
+                // glTF 2.1 promotes the strength to the material; the extension, if there too,
+                // wins.
+                let strength = strength.or(m.emissive_strength);
                 let spec_gloss =
                     crate::khr::take(&mut json_extensions, crate::spec_gloss::SPEC_GLOSS);
                 let handle = tx.insert_row(row);
@@ -795,13 +950,28 @@ impl<'a> Importer<'a> {
             meshes.push(handle);
         }
 
-        let nodes = self.nodes(tx, &meshes, &cameras, &lights)?;
-        self.skins(tx, &nodes)?;
-        self.animations(tx, &nodes)?;
+        let (nodes, physics_roots) = self.nodes(tx, &meshes, &cameras, &lights)?;
+        let skins = self.skins(tx, &nodes)?;
+        let (animations, channels) = self.animations(tx, &nodes)?;
+        let shapes = (0..root.shapes.len())
+            .map(|i| match physics_roots.shape(i) {
+                Some(crate::physics::ShapeRef::Implicit(shape)) => Some(shape),
+                _ => None,
+            })
+            .collect();
         Ok(Content {
             nodes,
             meshes,
             materials,
+            textures,
+            images,
+            samplers,
+            cameras,
+            lights,
+            skins,
+            animations,
+            channels,
+            shapes,
         })
     }
 
@@ -1009,7 +1179,7 @@ impl<'a> Importer<'a> {
         meshes: &[Handle<Mesh>],
         cameras: &[Handle<Camera>],
         lights: &[Handle<Light>],
-    ) -> Result<Vec<Handle<Node>>, ImportError> {
+    ) -> Result<(Vec<Handle<Node>>, crate::physics::Roots), ImportError> {
         let root = self.root;
         let mut parents = vec![None; root.nodes.len()];
         for (parent, node) in root.nodes.iter().enumerate() {
@@ -1040,7 +1210,8 @@ impl<'a> Importer<'a> {
 
         // KHR_implicit_shapes and KHR_physics_rigid_bodies (ADR-0029): the root lists now, each
         // node's parts once every node exists.
-        let physics_roots = crate::physics::import_roots(tx, root.extensions.as_ref());
+        let physics_roots =
+            crate::physics::import_roots(tx, root.extensions.as_ref(), &root.shapes, meshes);
         let mut physics = Vec::with_capacity(root.nodes.len());
         let mut handles = Vec::with_capacity(root.nodes.len());
         for node in &root.nodes {
@@ -1073,10 +1244,9 @@ impl<'a> Importer<'a> {
                 crate::khr::take(&mut node_extensions, name)
                     .map(|value| value.get(key).and_then(Value::as_bool).unwrap_or(true))
             };
-            // glTF 2.1 (draft) promotes `visible` to the node itself; it wins over the extension.
-            let visible = node
-                .visible
-                .or(flag(crate::khr::NODE_VISIBILITY, "visible"));
+            // glTF 2.1 (draft) promotes `visible` to the node itself; the extension, when the
+            // node has it too, wins.
+            let visible = flag(crate::khr::NODE_VISIBILITY, "visible").or(node.visible);
             let selectable = flag(crate::khr::NODE_SELECTABILITY, "selectable");
             let hoverable = flag(crate::khr::NODE_HOVERABILITY, "hoverable");
             let handle = tx.insert_row(Node {
@@ -1128,6 +1298,35 @@ impl<'a> Importer<'a> {
                     attributes: Arc::new(attributes),
                 });
             }
+            // glTF 2.1: a bounding volume, its shape from the root list.
+            if let Some(volume) = &node.bounding_volume {
+                let shape = volume
+                    .get("shape")
+                    .and_then(Value::as_u64)
+                    .and_then(|i| physics_roots.shape(i as usize));
+                let (shape, mesh, convex) = match shape {
+                    Some(crate::physics::ShapeRef::Implicit(shape)) => (Some(shape), None, false),
+                    Some(crate::physics::ShapeRef::Mesh(mesh, convex)) => {
+                        (None, Some(mesh), convex)
+                    }
+                    None => (None, None, false),
+                };
+                tx.insert_row(mishmesh_document::BoundingVolume {
+                    node: Some(handle),
+                    shape,
+                    mesh,
+                    convex,
+                    translation: crate::physics::vector(volume, "translation", [0.0; 3]),
+                    rotation: crate::physics::vector(volume, "rotation", [0.0, 0.0, 0.0, 1.0]),
+                    scale: crate::physics::vector(volume, "scale", [1.0; 3]),
+                    extras: volume.get("extras").cloned().map(Arc::new),
+                    extensions: volume
+                        .get("extensions")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .map(Arc::new),
+                });
+            }
             handles.push(handle);
         }
         for (handle, value) in handles.iter().zip(&physics) {
@@ -1143,7 +1342,7 @@ impl<'a> Importer<'a> {
                 tx.set(Node::ORDER, child, order).expect("node is live");
             }
         }
-        Ok(handles)
+        Ok((handles, physics_roots))
     }
 
     /// A node's `EXT_mesh_gpu_instancing` attributes, all with one value per instance.
@@ -1175,7 +1374,7 @@ impl<'a> Importer<'a> {
         &mut self,
         tx: &mut Transaction<'_>,
         nodes: &[Handle<Node>],
-    ) -> Result<(), ImportError> {
+    ) -> Result<Vec<Handle<Skin>>, ImportError> {
         let root = self.root;
         let mut skins = Vec::with_capacity(root.skins.len());
         for skin in &root.skins {
@@ -1203,14 +1402,16 @@ impl<'a> Importer<'a> {
                 tx.set(Node::SKIN, *node, Some(skin)).expect("node is live");
             }
         }
-        Ok(())
+        Ok(skins)
     }
 
     fn animations(
         &mut self,
         tx: &mut Transaction<'_>,
         nodes: &[Handle<Node>],
-    ) -> Result<(), ImportError> {
+    ) -> Result<Animations, ImportError> {
+        let mut animations = Vec::with_capacity(self.root.animations.len());
+        let mut channels = Vec::new();
         for animation in &self.root.animations {
             let handle = tx.insert_row(Animation {
                 name: animation.name.clone(),
@@ -1247,22 +1448,44 @@ impl<'a> Importer<'a> {
                     "weights" => TargetPath::Weights,
                     other => TargetPath::Other(other.to_owned()),
                 };
-                tx.insert_row(AnimationChannel {
+                let target_node = lookup(nodes, channel.target.node, "node")?;
+                // glTF 2.1: `visible` animates as `KHR_node_visibility`'s flag, through a pointer
+                // channel as `KHR_animation_pointer` gives it.
+                let visibility =
+                    target_path == TargetPath::Other("visible".into()) && target_node.is_some();
+                let row = tx.insert_row(AnimationChannel {
                     animation: Some(handle),
                     order,
                     sampler: lookup(&samplers, Some(channel.sampler), "animation sampler")?,
-                    target_node: lookup(nodes, channel.target.node, "node")?,
-                    target_path,
+                    target_node: if visibility { None } else { target_node },
+                    target_path: if visibility {
+                        TargetPath::Other("pointer".into())
+                    } else {
+                        target_path
+                    },
                     extras: extras(&channel.extras),
                     extensions: extensions(&channel.extensions),
                     target_extras: extras(&channel.target.extras),
                     target_extensions: extensions(&channel.target.extensions),
                 });
+                if visibility {
+                    tx.insert_row(mishmesh_document::ChannelPointer {
+                        channel: Some(row),
+                        node: target_node,
+                        path: "extensions/KHR_node_visibility/visible".into(),
+                        ..Default::default()
+                    });
+                }
+                channels.push(row);
             }
+            animations.push(handle);
         }
-        Ok(())
+        Ok((animations, channels))
     }
 }
+
+/// The animations imported, and their channels in file order.
+type Animations = (Vec<Handle<Animation>>, Vec<Handle<AnimationChannel>>);
 
 fn material(m: &json::Material, textures: &[Handle<Texture>]) -> Result<Material, ImportError> {
     let pbr = m.pbr_metallic_roughness.clone().unwrap_or_default();
@@ -1445,6 +1668,9 @@ fn as_floats(data: SharedData) -> SharedData {
         Values::F32(_) => return data,
         Values::U32(v) => v.iter().map(|&x| x as f32).collect(),
         Values::I32(v) => v.iter().map(|&x| x as f32).collect(),
+        Values::F64(v) => v.iter().map(|&x| x as f32).collect(),
+        Values::I64(v) => v.iter().map(|&x| x as f32).collect(),
+        Values::U64(v) => v.iter().map(|&x| x as f32).collect(),
     };
     Arc::new(AttributeData {
         encoding: data.encoding,
@@ -1497,7 +1723,42 @@ fn unmanaged(extensions: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::decompose;
+    use super::{decompose, parse_version, split_pointer};
+
+    #[test]
+    fn versions_parse_as_gltf_2_1_defines_them() {
+        for (text, parsed) in [
+            ("2.0", Some((2, 0))),
+            ("2.10", Some((2, 10))),
+            ("0.0", Some((0, 0))),
+            ("999999999.999999999", Some((999_999_999, 999_999_999))),
+            ("2.0.1", None),
+            ("2.00", None),
+            ("01.1", None),
+            ("+1.0", None),
+            ("2", None),
+            ("1000000000.0", None),
+        ] {
+            assert_eq!(parse_version(text), parsed, "{text}");
+        }
+        assert!(parse_version("2.1") < parse_version("2.10"));
+    }
+
+    #[test]
+    fn pointers_split_into_object_and_path() {
+        assert_eq!(split_pointer("/nodes/3"), Some(("nodes", 3, "")));
+        assert_eq!(
+            split_pointer("/nodes/12/translation"),
+            Some(("nodes", 12, "/translation"))
+        );
+        assert_eq!(
+            split_pointer("/extensions/KHR_lights_punctual/lights/1/color"),
+            Some(("lights", 1, "/color"))
+        );
+        assert_eq!(split_pointer("/nodes/01"), None);
+        assert_eq!(split_pointer("nodes/1"), None);
+        assert_eq!(split_pointer("/asset"), None);
+    }
 
     #[test]
     fn decomposes_translation_rotation_scale() {

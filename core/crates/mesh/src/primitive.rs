@@ -10,9 +10,15 @@ pub enum ComponentType {
     U8,
     I16,
     U16,
+    /// glTF 2.1 (draft) onwards, as are the types below `F32`.
+    I32,
     U32,
     #[default]
     F32,
+    F16,
+    F64,
+    I64,
+    U64,
 }
 
 impl ComponentType {
@@ -22,8 +28,13 @@ impl ComponentType {
             5121 => Self::U8,
             5122 => Self::I16,
             5123 => Self::U16,
+            5124 => Self::I32,
             5125 => Self::U32,
             5126 => Self::F32,
+            5130 => Self::F64,
+            5131 => Self::F16,
+            5134 => Self::I64,
+            5135 => Self::U64,
             _ => return None,
         })
     }
@@ -34,17 +45,31 @@ impl ComponentType {
             Self::U8 => 5121,
             Self::I16 => 5122,
             Self::U16 => 5123,
+            Self::I32 => 5124,
             Self::U32 => 5125,
             Self::F32 => 5126,
+            Self::F64 => 5130,
+            Self::F16 => 5131,
+            Self::I64 => 5134,
+            Self::U64 => 5135,
         }
     }
 
     pub fn size(self) -> usize {
         match self {
             Self::I8 | Self::U8 => 1,
-            Self::I16 | Self::U16 => 2,
-            Self::U32 | Self::F32 => 4,
+            Self::I16 | Self::U16 | Self::F16 => 2,
+            Self::I32 | Self::U32 | Self::F32 => 4,
+            Self::F64 | Self::I64 | Self::U64 => 8,
         }
+    }
+
+    /// Whether glTF 2.0 has this type; the others are glTF 2.1's.
+    pub fn in_gltf_2_0(self) -> bool {
+        matches!(
+            self,
+            Self::I8 | Self::U8 | Self::I16 | Self::U16 | Self::U32 | Self::F32
+        )
     }
 }
 
@@ -118,13 +143,17 @@ pub struct Encoding {
     pub kind: ElementKind,
 }
 
-/// Decoded values, flattened: `kind.components()` values per element. Floats and normalized
-/// integers decode to `F32`; other integers keep their signedness.
+/// Decoded values, flattened: `kind.components()` values per element. Floats (16-bit ones
+/// included) and normalized integers decode to `F32`; other integers keep their signedness.
+/// glTF 2.1's 64-bit types keep their precision in `F64`, `I64` and `U64`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Values {
     F32(Vec<f32>),
     U32(Vec<u32>),
     I32(Vec<i32>),
+    F64(Vec<f64>),
+    I64(Vec<i64>),
+    U64(Vec<u64>),
 }
 
 impl Default for Values {
@@ -140,6 +169,9 @@ impl Values {
             Self::F32(values) => values.len(),
             Self::U32(values) => values.len(),
             Self::I32(values) => values.len(),
+            Self::F64(values) => values.len(),
+            Self::I64(values) => values.len(),
+            Self::U64(values) => values.len(),
         }
     }
 
@@ -147,12 +179,57 @@ impl Values {
         self.len() == 0
     }
 
-    /// Component `index` as `f64`, whatever the variant.
+    /// The components at `indices`, in that order, in the same variant.
+    pub fn select(&self, indices: impl Iterator<Item = usize>) -> Values {
+        match self {
+            Self::F32(v) => Self::F32(indices.map(|i| v[i]).collect()),
+            Self::U32(v) => Self::U32(indices.map(|i| v[i]).collect()),
+            Self::I32(v) => Self::I32(indices.map(|i| v[i]).collect()),
+            Self::F64(v) => Self::F64(indices.map(|i| v[i]).collect()),
+            Self::I64(v) => Self::I64(indices.map(|i| v[i]).collect()),
+            Self::U64(v) => Self::U64(indices.map(|i| v[i]).collect()),
+        }
+    }
+
+    /// `parts` one after another; `None` if they aren't all the same variant.
+    pub fn concat<'a>(parts: impl IntoIterator<Item = &'a Values>) -> Option<Values> {
+        let mut parts = parts.into_iter();
+        let mut out = parts.next()?.clone();
+        for part in parts {
+            match (&mut out, part) {
+                (Self::F32(to), Self::F32(from)) => to.extend_from_slice(from),
+                (Self::U32(to), Self::U32(from)) => to.extend_from_slice(from),
+                (Self::I32(to), Self::I32(from)) => to.extend_from_slice(from),
+                (Self::F64(to), Self::F64(from)) => to.extend_from_slice(from),
+                (Self::I64(to), Self::I64(from)) => to.extend_from_slice(from),
+                (Self::U64(to), Self::U64(from)) => to.extend_from_slice(from),
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    /// The values as text, one string per component.
+    pub fn to_strings(&self) -> Vec<String> {
+        match self {
+            Self::F32(v) => v.iter().map(f32::to_string).collect(),
+            Self::U32(v) => v.iter().map(u32::to_string).collect(),
+            Self::I32(v) => v.iter().map(i32::to_string).collect(),
+            Self::F64(v) => v.iter().map(f64::to_string).collect(),
+            Self::I64(v) => v.iter().map(i64::to_string).collect(),
+            Self::U64(v) => v.iter().map(u64::to_string).collect(),
+        }
+    }
+
+    /// Component `index` as `f64`, whatever the variant (64-bit integers beyond 2^53 rounded).
     pub fn get(&self, index: usize) -> f64 {
         match self {
             Self::F32(values) => f64::from(values[index]),
             Self::U32(values) => f64::from(values[index]),
             Self::I32(values) => f64::from(values[index]),
+            Self::F64(values) => values[index],
+            Self::I64(values) => values[index] as f64,
+            Self::U64(values) => values[index] as f64,
         }
     }
 }
@@ -184,6 +261,9 @@ impl AttributeData {
             Values::F32(v) => Values::F32(pick(v, width, sources)),
             Values::U32(v) => Values::U32(pick(v, width, sources)),
             Values::I32(v) => Values::I32(pick(v, width, sources)),
+            Values::F64(v) => Values::F64(pick(v, width, sources)),
+            Values::I64(v) => Values::I64(pick(v, width, sources)),
+            Values::U64(v) => Values::U64(pick(v, width, sources)),
         };
         Self {
             encoding: self.encoding,

@@ -1,6 +1,6 @@
 # 0062 — glTF 2.1 (draft): GLBv3, chunk buffers and external assets
 
-- Status: Accepted
+- Status: Accepted; decisions 4 and 6, and what it left out, amended by [ADR-0063](0063-gltf-2-1-in-full.md)
 - Date: 2026-12-11
 
 ## Context

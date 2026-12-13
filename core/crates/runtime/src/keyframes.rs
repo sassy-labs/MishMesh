@@ -332,12 +332,7 @@ fn clean_sampler(
 
 /// The runs of `stride` values at `kept`.
 fn pick(values: &Values, kept: &[usize], stride: usize) -> Values {
-    let indices = kept.iter().flat_map(|&k| k * stride..(k + 1) * stride);
-    match values {
-        Values::F32(v) => Values::F32(indices.map(|i| v[i]).collect()),
-        Values::U32(v) => Values::U32(indices.map(|i| v[i]).collect()),
-        Values::I32(v) => Values::I32(indices.map(|i| v[i]).collect()),
-    }
+    values.select(kept.iter().flat_map(|&k| k * stride..(k + 1) * stride))
 }
 
 /// Whether `channel` holds its node's own translation, rotation or scale all along.

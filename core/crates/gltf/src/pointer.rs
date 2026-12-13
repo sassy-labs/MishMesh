@@ -408,18 +408,28 @@ fn material_property(path: &str) -> Option<Property> {
 
 /// On import: channels whose pointer names a property MishMesh resolves get a `ChannelPointer`
 /// row, and the pointer leaves their target extensions. Indices are the import's row order.
-pub(crate) fn import(tx: &mut Transaction<'_>) {
-    let nodes: Vec<_> = tx.rows::<doc::Node>().collect();
-    let materials: Vec<_> = tx.rows::<doc::Material>().collect();
-    let lights: Vec<_> = if tx.has_table::<doc::Light>() {
-        tx.rows::<doc::Light>().collect()
-    } else {
-        Vec::new()
-    };
-    let cameras: Vec<_> = tx.rows::<doc::Camera>().collect();
-    let meshes: Vec<_> = tx.rows::<doc::Mesh>().collect();
-    let channels: Vec<_> = tx.rows::<doc::AnimationChannel>().collect();
-    for channel in channels {
+/// The objects of one imported glTF file, by index, that pointers name.
+pub(crate) struct Targets<'a> {
+    pub channels: &'a [mishmesh_store::Handle<doc::AnimationChannel>],
+    pub nodes: &'a [mishmesh_store::Handle<doc::Node>],
+    pub materials: &'a [mishmesh_store::Handle<doc::Material>],
+    pub lights: &'a [mishmesh_store::Handle<doc::Light>],
+    pub cameras: &'a [mishmesh_store::Handle<doc::Camera>],
+    pub meshes: &'a [mishmesh_store::Handle<doc::Mesh>],
+}
+
+/// Resolves the `KHR_animation_pointer` channels of one imported file (an external asset is one
+/// of its own) against that file's objects.
+pub(crate) fn import(tx: &mut Transaction<'_>, targets: &Targets<'_>) {
+    let Targets {
+        nodes,
+        materials,
+        lights,
+        cameras,
+        meshes,
+        ..
+    } = *targets;
+    for &channel in targets.channels {
         let Ok(c) = tx.get_row(channel) else { continue };
         if c.target_path != TargetPath::Other("pointer".into()) || c.target_node.is_some() {
             continue;

@@ -76,6 +76,10 @@ pub fn promote(primitives: &[PromoteInput]) -> PolygonMesh {
             Values::F32(_) => AttributeValues::F32(Chunked::new(width)),
             Values::U32(_) => AttributeValues::U32(Chunked::new(width)),
             Values::I32(_) => AttributeValues::I32(Chunked::new(width)),
+            // Meshes with 64-bit values aren't promoted (`has_wide_values`); as floats otherwise.
+            Values::F64(_) | Values::I64(_) | Values::U64(_) => {
+                AttributeValues::F32(Chunked::new(width))
+            }
         };
         let index = mesh.add_attribute(name, domain, target, data.encoding, values);
         plans.push(Plan {

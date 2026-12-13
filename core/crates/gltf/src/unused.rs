@@ -52,6 +52,8 @@ pub fn remove_unused(tx: &mut Transaction<'_>) -> Result<Vec<Removed>, StoreErro
         meshes.extend(referenced(tx, doc::Collider::MESH));
         meshes.extend(referenced(tx, doc::Trigger::MESH));
     }
+    // And glTF 2.1 bounding volumes' (ADR-0063).
+    meshes.extend(referenced(tx, doc::BoundingVolume::MESH));
     let cameras = node_refs(NodeRef::Camera);
     let skins = node_refs(NodeRef::Skin);
     note("meshes", delete_unless::<doc::Mesh>(tx, &meshes)?);
@@ -63,6 +65,7 @@ pub fn remove_unused(tx: &mut Transaction<'_>) -> Result<Vec<Removed>, StoreErro
     // Physics parts the remaining colliders, triggers and joints use.
     let mut shapes = referenced(tx, doc::Collider::SHAPE);
     shapes.extend(referenced(tx, doc::Trigger::SHAPE));
+    shapes.extend(referenced(tx, doc::BoundingVolume::SHAPE));
     let materials = referenced(tx, doc::Collider::MATERIAL);
     let mut filters = referenced(tx, doc::Collider::FILTER);
     filters.extend(referenced(tx, doc::Trigger::FILTER));
@@ -110,6 +113,7 @@ pub fn remove_unused(tx: &mut Transaction<'_>) -> Result<Vec<Removed>, StoreErro
     note("samplers", delete_unless::<doc::Sampler>(tx, &samplers)?);
     let mut images = referenced(tx, doc::Texture::SOURCE);
     images.extend(referenced(tx, doc::TextureWebp::SOURCE));
+    images.extend(referenced(tx, doc::AssetThumbnail::IMAGE));
     note("images", delete_unless::<doc::Image>(tx, &images)?);
 
     // XMP packets no object links to any more (links went with their owners).
