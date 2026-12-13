@@ -1,6 +1,6 @@
 # 0045 — Node transforms
 
-- Status: Accepted
+- Status: Accepted; decision 1 amended by [ADR-0064](0064-matrix-nodes-kept-to-the-bit.md)
 - Date: 2026-12-07
 
 ## Context

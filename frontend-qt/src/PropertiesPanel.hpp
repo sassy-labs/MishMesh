@@ -18,6 +18,8 @@ class QTimer;
 // Assets dragged onto a node's properties become its components.
 // Spin-box edits commit live as one interaction, which ends shortly after the last change (or
 // when editing finishes), so a drag undoes as one step.
+class QComboBox;
+
 class PropertiesPanel final : public QWidget
 {
     Q_OBJECT
@@ -53,6 +55,9 @@ private:
     std::array<QDoubleSpinBox*, 3> m_translation{};
     std::array<QDoubleSpinBox*, 3> m_rotation{};
     std::array<QDoubleSpinBox*, 3> m_scale{};
+    // How the transform is stored and written: TRS or a matrix (ADR-0064). It's edited as TRS
+    // either way.
+    QComboBox* m_storage;
     QTimer* m_interactionTimer;
     InspectorView* m_inspector;
     QWidget* m_dropOutline;

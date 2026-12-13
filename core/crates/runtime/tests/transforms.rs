@@ -1,4 +1,4 @@
-//! Node transforms (ADR-0045): TRS or matrix storage, and Node → Apply.
+//! Node transforms (ADR-0045, ADR-0064): TRS or matrix storage, and Node → Apply.
 
 use std::path::Path;
 
@@ -112,24 +112,112 @@ fn a_matrix_stays_a_matrix() {
     // Box's root node is written with a matrix.
     let mut document = open("Box");
     let root = roots(&document)[0];
-    assert_eq!(storage(&document, root), doc::TransformStorage::Matrix);
+    assert!(storage(&document, root).is_matrix());
     let written = json_of(&document.export_glb());
     let node = &written["nodes"][0];
     assert!(node.get("matrix").is_some(), "{node}");
     assert!(node.get("rotation").is_none());
     let again = reopened(&document);
-    assert_eq!(
-        storage(&again, roots(&again)[0]),
-        doc::TransformStorage::Matrix
-    );
+    assert!(storage(&again, roots(&again)[0]).is_matrix());
 
     // As TRS it's written as TRS, the same transform.
-    set_storage(&mut document, root, "Trs");
+    set_storage(&mut document, root, "TRS");
     let written = json_of(&document.export_glb());
     let node = &written["nodes"][0];
     assert!(node.get("matrix").is_none());
     assert!(node.get("rotation").is_some());
     assert_same_points(&world_points(&reopened(&document)), &world_points(&again));
+}
+
+/// The JSON of the sample as it is on disk.
+fn sample_json(sample: &str) -> Value {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../gltf/tests/samples/{sample}/{sample}.glb"));
+    json_of(&std::fs::read(file).unwrap())
+}
+
+#[test]
+fn a_matrix_is_written_back_to_the_bit_until_the_node_moves() {
+    // OrientationTest's ArrowY2 is a matrix whose decomposition composes back a bit off.
+    let mut document = open("OrientationTest");
+    let original = sample_json("OrientationTest");
+    let saved = json_of(&document.export_glb());
+    let matrices = |json: &Value| -> Vec<(String, Vec<f32>)> {
+        json["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| {
+                let matrix = n.get("matrix")?.as_array()?;
+                let values = matrix.iter().map(|v| v.as_f64().unwrap() as f32).collect();
+                Some((n["name"].as_str().unwrap_or("").to_owned(), values))
+            })
+            .collect()
+    };
+    let before = matrices(&original);
+    assert!(!before.is_empty());
+    assert_eq!(matrices(&saved), before);
+    assert_eq!(
+        matrices(&json_of(&reopened(&document).export_glb())),
+        before
+    );
+
+    // The inspector offers TRS or Matrix, and shows a kept matrix as Matrix.
+    let arrow = document
+        .store()
+        .rows::<doc::Node>()
+        .find(|&n| document.store().get_row(n).unwrap().name.as_deref() == Some("ArrowY2"))
+        .unwrap();
+    let sections = mishmesh_runtime::inspector::inspect(document.store(), "Node", pack(arrow));
+    let field = sections
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["fields"].as_array().into_iter().flatten())
+        .find(|f| f["column"] == "transform_storage")
+        .unwrap()
+        .clone();
+    assert_eq!(field["value"], "Matrix");
+    assert_eq!(field["options"], json!(["TRS", "Matrix"]));
+
+    // A duplicate keeps the matrix too.
+    let before_arrow = matrices(&saved)
+        .into_iter()
+        .find(|(name, _)| name == "ArrowY2")
+        .unwrap()
+        .1;
+    document.select(&[arrow], SelectMode::Replace);
+    document.run("node.duplicate", &json!({})).unwrap();
+    let copy = document.selection()[0];
+    assert_eq!(storage(&document, copy), storage(&document, arrow));
+
+    // Moved, it's composed from its TRS; moved back, it's the file's again.
+    let translation = document.store().get_row(arrow).unwrap().translation;
+    document
+        .run(
+            "node.set_transform",
+            &json!({"node": pack(arrow), "translation": [1.0, 2.0, 3.0]}),
+        )
+        .unwrap();
+    let moved = document.store().get_row(arrow).unwrap();
+    let written = moved.written_matrix().unwrap();
+    assert_eq!(
+        written,
+        doc::compose(moved.translation, moved.rotation, moved.scale)
+    );
+    document
+        .run(
+            "node.set_transform",
+            &json!({"node": pack(arrow), "translation": translation}),
+        )
+        .unwrap();
+    let back = document
+        .store()
+        .get_row(arrow)
+        .unwrap()
+        .written_matrix()
+        .unwrap();
+    assert_eq!(back.to_vec(), before_arrow);
 }
 
 #[test]

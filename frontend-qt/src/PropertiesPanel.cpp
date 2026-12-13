@@ -6,6 +6,7 @@
 #include "InspectorView.hpp"
 #include "Theme.hpp"
 
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QDragEnterEvent>
 #include <QMenu>
@@ -87,6 +88,7 @@ PropertiesPanel::PropertiesPanel(DocumentController& controller, PreviewCache* p
     , m_nodeForm(new QWidget(this))
     , m_empty(new QLabel(tr("Nothing selected"), this))
     , m_name(new QLineEdit(m_nodeForm))
+    , m_storage(new QComboBox(m_nodeForm))
     , m_interactionTimer(new QTimer(this))
     , m_inspector(new InspectorView(controller, previews, this))
     , m_dropOutline(new DropOutline(this))
@@ -132,6 +134,19 @@ PropertiesPanel::PropertiesPanel(DocumentController& controller, PreviewCache* p
             menu.exec(label->mapToGlobal(at));
         });
     }
+    m_storage->addItem(tr("TRS"), QStringLiteral("TRS"));
+    m_storage->addItem(tr("Matrix"), QStringLiteral("Matrix"));
+    m_storage->setToolTip(tr("How the transform is stored and saved: as translation, rotation and scale, "
+                             "or as one matrix (an animated node saves as TRS). It's edited as TRS either way."));
+    inspectorstyle::addField(form, tr("Stored As"), m_storage);
+    connect(m_storage, &QComboBox::activated, this, [this] {
+        if (m_node == 0)
+            return;
+        m_controller.run(QStringLiteral("table.set"), {{"table", "Node"},
+                                                        {"row", QString::number(m_node)},
+                                                        {"column", "transform_storage"},
+                                                        {"value", m_storage->currentData().toString()}});
+    });
     inspectorstyle::compact(m_nodeForm);
     // The empty state says what to do, a little way down the panel.
     // With nothing selected: the file's name and what it holds, over the glTF asset's own
@@ -255,6 +270,10 @@ void PropertiesPanel::refresh()
     setValues(m_translation, properties.translation);
     setValues(m_rotation, properties.rotation_euler);
     setValues(m_scale, properties.scale);
+    {
+        const QSignalBlocker blocker(m_storage);
+        m_storage->setCurrentIndex(properties.matrix ? 1 : 0);
+    }
     // Animated values outlined, as Blender colours its fields.
     const rust::Vec<uint8_t> states = mishmesh::node_animation(m_controller.document(), m_node);
     for (size_t i = 0; i < 3 && i < states.size(); ++i) {

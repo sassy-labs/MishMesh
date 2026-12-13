@@ -127,6 +127,8 @@ mod ffi {
         /// Euler angles in degrees, XYZ (see `mishmesh_runtime::math`).
         rotation_euler: [f32; 3],
         scale: [f32; 3],
+        /// Whether the node is stored and written as a matrix rather than TRS (ADR-0064).
+        matrix: bool,
     }
 
     /// The properties panel's view of the light a node places (`KHR_lights_punctual`).
@@ -1654,6 +1656,7 @@ impl Document {
                     translation,
                     rotation_euler: euler_degrees_from_quat(rotation),
                     scale,
+                    matrix: node.transform_storage.is_matrix(),
                 }
             }
             Err(_) => ffi::NodeProperties {
@@ -1662,6 +1665,7 @@ impl Document {
                 translation: [0.0; 3],
                 rotation_euler: [0.0; 3],
                 scale: [1.0; 3],
+                matrix: false,
             },
         }
     }

@@ -1216,7 +1216,7 @@ impl<'a> Importer<'a> {
         let mut handles = Vec::with_capacity(root.nodes.len());
         for node in &root.nodes {
             let (translation, rotation, scale) = match node.matrix {
-                Some(matrix) => decompose(&matrix),
+                Some(matrix) => mishmesh_document::decompose(&matrix),
                 None => (
                     node.translation.unwrap_or([0.0; 3]),
                     node.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]),
@@ -1256,10 +1256,10 @@ impl<'a> Importer<'a> {
                 translation,
                 rotation,
                 scale,
-                transform_storage: if node.matrix.is_some() {
-                    mishmesh_document::TransformStorage::Matrix
-                } else {
-                    mishmesh_document::TransformStorage::Trs
+                // The file's matrix, kept to be written back as it was (ADR-0064).
+                transform_storage: match node.matrix {
+                    Some(matrix) => mishmesh_document::TransformStorage::kept(matrix),
+                    None => mishmesh_document::TransformStorage::Trs,
                 },
                 mesh: lookup(meshes, node.mesh, "mesh")?,
                 camera: lookup(cameras, node.camera, "camera")?,
@@ -1601,67 +1601,6 @@ fn extensions(value: &json::Extensions) -> Extensions {
     value.clone().map(Arc::new)
 }
 
-/// Splits a column-major affine matrix into translation, rotation `(x, y, z, w)` and scale. glTF
-/// requires node matrices to be decomposable (no shear).
-pub(crate) fn decompose(matrix: &[f32; 16]) -> ([f32; 3], [f32; 4], [f32; 3]) {
-    // In f64, so writing the parts back as a matrix gives the same f32s.
-    let m = matrix.map(f64::from);
-    let translation = [matrix[12], matrix[13], matrix[14]];
-    let column = |c: usize| [m[c * 4], m[c * 4 + 1], m[c * 4 + 2]];
-    let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    let (x, y, z) = (column(0), column(1), column(2));
-    let mut scale = [length(x), length(y), length(z)];
-    let determinant = x[0] * (y[1] * z[2] - y[2] * z[1]) - y[0] * (x[1] * z[2] - x[2] * z[1])
-        + z[0] * (x[1] * y[2] - x[2] * y[1]);
-    if determinant < 0.0 {
-        scale[0] = -scale[0];
-    }
-    if scale.contains(&0.0) {
-        return (translation, [0.0, 0.0, 0.0, 1.0], scale.map(|v| v as f32));
-    }
-    // Rotation matrix r[row][column].
-    let r = |row: usize, col: usize| m[col * 4 + row] / scale[col];
-    let trace = r(0, 0) + r(1, 1) + r(2, 2);
-    let rotation = if trace > 0.0 {
-        let s = (trace + 1.0).sqrt() * 2.0;
-        [
-            (r(2, 1) - r(1, 2)) / s,
-            (r(0, 2) - r(2, 0)) / s,
-            (r(1, 0) - r(0, 1)) / s,
-            0.25 * s,
-        ]
-    } else if r(0, 0) > r(1, 1) && r(0, 0) > r(2, 2) {
-        let s = (1.0 + r(0, 0) - r(1, 1) - r(2, 2)).sqrt() * 2.0;
-        [
-            0.25 * s,
-            (r(0, 1) + r(1, 0)) / s,
-            (r(0, 2) + r(2, 0)) / s,
-            (r(2, 1) - r(1, 2)) / s,
-        ]
-    } else if r(1, 1) > r(2, 2) {
-        let s = (1.0 + r(1, 1) - r(0, 0) - r(2, 2)).sqrt() * 2.0;
-        [
-            (r(0, 1) + r(1, 0)) / s,
-            0.25 * s,
-            (r(1, 2) + r(2, 1)) / s,
-            (r(0, 2) - r(2, 0)) / s,
-        ]
-    } else {
-        let s = (1.0 + r(2, 2) - r(0, 0) - r(1, 1)).sqrt() * 2.0;
-        [
-            (r(0, 2) + r(2, 0)) / s,
-            (r(1, 2) + r(2, 1)) / s,
-            0.25 * s,
-            (r(1, 0) - r(0, 1)) / s,
-        ]
-    };
-    (
-        translation,
-        rotation.map(|v| v as f32),
-        scale.map(|v| v as f32),
-    )
-}
-
 /// Integer values as floats, keeping their encoding.
 fn as_floats(data: SharedData) -> SharedData {
     let values = match &data.values {
@@ -1723,7 +1662,8 @@ fn unmanaged(extensions: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decompose, parse_version, split_pointer};
+    use super::{parse_version, split_pointer};
+    use mishmesh_document::decompose;
 
     #[test]
     fn versions_parse_as_gltf_2_1_defines_them() {

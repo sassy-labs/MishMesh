@@ -21,6 +21,7 @@ mod gltf21;
 mod material_extensions;
 mod physics;
 mod polygons;
+mod transform;
 
 pub use extensions::{
     AnimationXmp, AssetXmp, ChannelPointer, ImageXmp, Light, LightKind, MaterialEmissiveStrength,
@@ -44,6 +45,7 @@ pub use polygons::{
     Derived, EditableMesh, Polygons, Slot, derive_mesh, derive_mesh_keeping, promote_mesh,
     promoted_form, promotes, refresh_mesh,
 };
+pub use transform::{compose, decompose};
 
 use std::sync::Arc;
 
@@ -327,15 +329,17 @@ pub enum ImageStorage {
     DataUri,
 }
 
-/// How a node's transform is written (ADR-0045). Either way it's edited as TRS; an animated
-/// node is written as TRS whatever this says, as glTF requires.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// How a node's transform is stored and written (ADR-0045, ADR-0064). Either way it's edited as
+/// TRS; an animated node is written as TRS whatever this says, as glTF requires.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TransformStorage {
     /// `translation`, `rotation` and `scale`.
     #[default]
     Trs,
-    /// One column-major `matrix`.
-    Matrix,
+    /// One column-major `matrix`: the one it was opened or pasted with, kept to the bit while
+    /// the node's TRS is still what it decomposes to; otherwise composed from the TRS
+    /// ([`Node::written_matrix`]).
+    Matrix(Option<[f32; 16]>),
 }
 
 /// Where a saved `.gltf` keeps its binary buffer (ADR-0036). A `.glb` keeps it inside.
@@ -622,7 +626,6 @@ reflect_unit_enum!(ImageStorage {
     DataUri
 });
 reflect_unit_enum!(BufferStorage { File, DataUri });
-reflect_unit_enum!(TransformStorage { Trs, Matrix });
 reflect_unit_enum!(Interpolation {
     Linear,
     Step,
@@ -674,6 +677,58 @@ impl Reflect for TextureRef {
             ("transform.rotation", Hint::Angle),
             ("transform.tex_coord", Hint::Index),
         ]
+    }
+}
+
+/// "TRS" or "Matrix", the choices the inspector offers; a kept matrix reflects as
+/// `{type: "Matrix", matrix: [16 numbers]}`, so copies (duplicate, paste) keep it. "Trs" reads
+/// as "TRS".
+impl Reflect for TransformStorage {
+    fn reflect(&self) -> Dynamic {
+        match self {
+            Self::Trs => Dynamic::String("TRS".into()),
+            Self::Matrix(None) => Dynamic::String("Matrix".into()),
+            Self::Matrix(Some(matrix)) => Dynamic::map([
+                ("type", Dynamic::String("Matrix".into())),
+                ("matrix", matrix.to_vec().reflect()),
+            ]),
+        }
+    }
+
+    fn from_dynamic(value: &Dynamic) -> Result<Self, ReflectError> {
+        let (name, matrix) = match value {
+            Dynamic::String(name) => (name.as_str(), None),
+            Dynamic::Map(_) => (
+                match value.get("type") {
+                    Some(Dynamic::String(name)) => name.as_str(),
+                    other => {
+                        return Err(ReflectError::expected(
+                            "a type name",
+                            other.unwrap_or(&Dynamic::None),
+                        ));
+                    }
+                },
+                value.get("matrix"),
+            ),
+            other => return Err(ReflectError::expected("TRS or Matrix", other)),
+        };
+        match name {
+            "TRS" | "Trs" => Ok(Self::Trs),
+            "Matrix" => Ok(Self::Matrix(match matrix {
+                None | Some(Dynamic::None) => None,
+                Some(list) => Some(
+                    <[f32; 16]>::try_from(Vec::<f32>::from_dynamic(list)?)
+                        .map_err(|_| ReflectError::Invalid("a matrix has 16 numbers".into()))?,
+                ),
+            })),
+            other => Err(ReflectError::Invalid(format!(
+                "a transform is stored as TRS or Matrix, not {other}"
+            ))),
+        }
+    }
+
+    fn choices() -> Option<&'static [&'static str]> {
+        Some(&["TRS", "Matrix"])
     }
 }
 

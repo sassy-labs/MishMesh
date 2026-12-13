@@ -277,9 +277,15 @@ fn fields(read: &impl Read, info: &TableInfo<'_>, row: RowRef) -> Vec<Value> {
         if hidden(info, column) {
             continue;
         }
-        let Ok(value) = read.reflect(info.id, row, column) else {
+        let Ok(mut value) = read.reflect(info.id, row, column) else {
             continue;
         };
+        // A choice carrying data (a node's kept matrix, ADR-0064) shows as the choice it is.
+        if matches!(def.hint(), Some(Hint::Choices(_)))
+            && let Some(Dynamic::String(choice)) = value.get("type")
+        {
+            value = Dynamic::String(choice.clone());
+        }
         // References are chosen from their table's rows; bulk data isn't edited here.
         let editable = info.class == TableClass::Authored && !matches!(value, Dynamic::Data { .. });
         let mut field = json!({

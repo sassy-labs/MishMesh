@@ -12,7 +12,9 @@ not an export target. Every feature is judged by whether it helps make assets fo
 ## glTF support
 
 - **glTF 2.0** in full: `.gltf` and `.glb` open and save. The Khronos sample models round-trip and
-  pass the Khronos validator in the conformance run.
+  pass the Khronos validator in the conformance run. Nodes keep the form the file gave them: a
+  matrix is written back to the bit until the node is moved
+  ([ADR-0064](docs/adr/0064-matrix-nodes-kept-to-the-bit.md)); the inspector edits TRS either way.
 - **glTF 2.1**, the Khronos draft in full ([ADR-0062](docs/adr/0062-gltf-2-1-draft.md),
   [ADR-0063](docs/adr/0063-gltf-2-1-in-full.md)): GLBv3 containers, buffers in named chunks,
   `files` and aliases, external assets (merged into the document on open), core shapes, bounding
